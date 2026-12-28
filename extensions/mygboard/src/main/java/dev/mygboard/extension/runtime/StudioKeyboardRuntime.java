@@ -68,6 +68,7 @@ public final class StudioKeyboardRuntime {
     private static final WeakHashMap<View, SessionState> SESSIONS = new WeakHashMap<>();
     private static final WeakHashMap<View, ViewTreeObserver.OnGlobalLayoutListener> PANEL_HOOKS = new WeakHashMap<>();
     private static WeakReference<SessionState> activeSessionRef;
+    private static WeakReference<View> activeInputViewRef;
 
     private StudioKeyboardRuntime() {
     }
@@ -257,6 +258,7 @@ public final class StudioKeyboardRuntime {
             if (inputView == null) return;
             SessionState state = getOrCreateSession(inputView);
             activeSessionRef = new WeakReference<>(state);
+            activeInputViewRef = new WeakReference<>(inputView);
             cancelPendingCleanup(state);
             state.hiding = false;
             state.structureDirty = true;
@@ -274,6 +276,9 @@ public final class StudioKeyboardRuntime {
             if (state != null) {
                 teardownSession(inputView, state);
             }
+            if (activeInputViewRef != null && activeInputViewRef.get() == inputView) {
+                activeInputViewRef = null;
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -284,6 +289,7 @@ public final class StudioKeyboardRuntime {
             if (visibility == View.VISIBLE) {
                 SessionState state = getOrCreateSession(inputView);
                 activeSessionRef = new WeakReference<>(state);
+                activeInputViewRef = new WeakReference<>(inputView);
                 cancelPendingCleanup(state);
                 state.hiding = false;
                 state.structureDirty = true;
@@ -298,6 +304,37 @@ public final class StudioKeyboardRuntime {
                 }
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean LIVE_REFRESH_PENDING =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    /**
+     * Immediately re-applies the latest StudioPrefs to the currently open keyboard
+     * while the user edits presets, sliders, or toggles inside My Gboard Studio.
+     */
+    public static void requestLiveRefresh() {
+        try {
+            View inputView = activeInputViewRef != null ? activeInputViewRef.get() : null;
+            if (inputView == null || !inputView.isAttachedToWindow()) return;
+            if (!LIVE_REFRESH_PENDING.compareAndSet(false, true)) return;
+            inputView.post(() -> {
+                LIVE_REFRESH_PENDING.set(false);
+                try {
+                    if (!inputView.isAttachedToWindow()) return;
+                    SessionState state = SESSIONS.get(inputView);
+                    if (state == null || state.hiding) return;
+                    CouiContourShaderEngine.clearCache();
+                    state.structureDirty = true;
+                    state.appliedConfigVersion = -1;
+                    applyIfReady(inputView, state);
+                    inputView.invalidate();
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+            LIVE_REFRESH_PENDING.set(false);
         }
     }
 

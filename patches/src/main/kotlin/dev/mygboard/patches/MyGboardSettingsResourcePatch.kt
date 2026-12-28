@@ -55,6 +55,7 @@ private fun applySettingsInjection() {
         activity.setAndroidAttr("label", SETTINGS_ENTRY_TITLE)
         activity.setAndroidAttr("exported", "true")
         activity.setAndroidAttr("theme", "@android:style/Theme.DeviceDefault.NoActionBar")
+        activity.setAndroidAttr("windowSoftInputMode", "stateAlwaysVisible|adjustResize")
 
         SETTINGS_XML_PATHS.forEach { xmlPath ->
             try {
