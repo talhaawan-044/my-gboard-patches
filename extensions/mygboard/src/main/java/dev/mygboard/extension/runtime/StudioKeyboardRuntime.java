@@ -874,7 +874,7 @@ public final class StudioKeyboardRuntime {
             StudioPalette palette,
             float density) {
         float keyRadiusPx = cfg.resolvedKeyCornerDp(palette.dark) * density;
-        boolean keyContour = cfg.effectiveKeyContour(context, palette.dark);
+        boolean keyContour = cfg.effectiveKeyContour(root.getContext(), palette.dark);
         float keyLine = keyContour ? palette.keyContourLineAlpha : 0f;
         float keyGlow = keyContour ? palette.keyInnerGlowAlpha : 0f;
         float circleLine = keyContour ? palette.circleContourLineAlpha : 0f;
