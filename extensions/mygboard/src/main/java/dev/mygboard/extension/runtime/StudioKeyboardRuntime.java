@@ -124,7 +124,7 @@ public final class StudioKeyboardRuntime {
 
             StudioPalette palette = StudioPalette.resolve(context, cfg);
             float density = context.getResources().getDisplayMetrics().density;
-            boolean keyContour = cfg.effectiveKeyContour(view.getContext(), palette.dark);
+            boolean keyContour = cfg.effectiveKeyContour(context, palette.dark);
             float lineAlpha = keyContour ? palette.keyContourLineAlpha * 0.95f : 0f;
             float glowAlpha = keyContour ? palette.keyInnerGlowAlpha * 0.90f : 0f;
             Typeface tf = cfg.oppoFontEnabled ? StudioTypefaceLoader.getTypeface(palette.fontFamily, palette.boldLabels) : null;
@@ -1958,7 +1958,10 @@ public final class StudioKeyboardRuntime {
             if (!isSubLabel) {
                 applyKeyFontScale(tv, cfg.fontScalePct, state);
                 if (!isSuggestionChip && tv.getText() != null && tv.getText().length() == 1) {
-                    tv.setAllCaps(palette.uppercaseKeys);
+                    boolean forceUpper = cfg.uppercaseMode == 1
+                            || (cfg.uppercaseMode == StudioPrefs.OVERRIDE_AUTO
+                            && cfg.resolvedUppercaseKeys(StudioPalette.resolveDarkMode(tv.getContext(), cfg)));
+                    tv.setAllCaps(forceUpper);
                 }
             }
             if (isSuggestionChip) {
