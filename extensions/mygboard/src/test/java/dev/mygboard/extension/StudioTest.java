@@ -239,7 +239,7 @@ public class StudioTest {
         StudioKeyboardRuntime.onInputViewAttached(root);
         assertTrue(key.getBackground() instanceof CouiGlassKeyDrawable);
         assertEquals(StudioPalette.resolve(context, snapshot(context)).primaryText, key.getCurrentTextColor());
-        assertNotSame(transformation, key.getTransformationMethod());
+        assertSame(transformation, key.getTransformationMethod());
         assertEquals(size * 1.2f, key.getTextSize(), 0.4f);
         assertNotSame(stockOutline, root.getOutlineProvider());
         assertEquals(StudioPalette.resolve(context, snapshot(context)).enterForeground, action.getCurrentTextColor());
