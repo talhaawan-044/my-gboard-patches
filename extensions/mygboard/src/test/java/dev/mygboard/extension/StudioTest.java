@@ -290,4 +290,23 @@ public class StudioTest {
         assertNotNull(dev.mygboard.extension.theme.StudioTypefaceLoader.getTypeface(StylePreset.FONT_CUSTOM, false));
         assertNotNull(dev.mygboard.extension.theme.StudioTypefaceLoader.getTypeface(StylePreset.FONT_CUSTOM, true));
     }
+
+    @Test public void gradientAndLibraryBundleRoundTripSafely() {
+        assertTrue(importJson(context, "{\"preset\":\"obsidian\",\"panelGradientPct\":65,\"bgBlurPct\":40}"));
+        assertEquals(65, snapshot(context).panelGradientPct);
+        assertEquals(40, snapshot(context).bgBlurPct);
+
+        assertTrue(dev.mygboard.extension.theme.StudioPresetLibrary.saveCurrent(context, "OLED Grad"));
+        String bundle = dev.mygboard.extension.theme.StudioPresetLibrary.exportAllJson(context);
+        assertTrue(dev.mygboard.extension.theme.StudioPresetLibrary.delete(context, "OLED Grad"));
+        assertTrue(dev.mygboard.extension.theme.StudioPresetLibrary.list(context).isEmpty());
+
+        assertEquals(1, dev.mygboard.extension.theme.StudioPresetLibrary.importAllJson(context, bundle));
+        assertEquals(1, dev.mygboard.extension.theme.StudioPresetLibrary.list(context).size());
+        assertEquals(0, dev.mygboard.extension.theme.StudioPresetLibrary.importAllJson(context, "{invalid"));
+
+        dev.mygboard.extension.theme.StudioBackgroundManager.removeBackground(context);
+        assertFalse(dev.mygboard.extension.theme.StudioBackgroundManager.hasBackground(context));
+        assertNull(dev.mygboard.extension.theme.StudioBackgroundManager.getBitmap(context, 50));
+    }
 }

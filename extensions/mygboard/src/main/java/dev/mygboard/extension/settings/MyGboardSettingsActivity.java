@@ -30,6 +30,7 @@ import dev.mygboard.extension.blur.StudioBlurController;
 import dev.mygboard.extension.motion.OplusHaptics;
 import dev.mygboard.extension.runtime.StudioKeyboardRuntime;
 import dev.mygboard.extension.theme.HctColorUtil;
+import dev.mygboard.extension.theme.StudioBackgroundManager;
 import dev.mygboard.extension.theme.StudioPalette;
 import dev.mygboard.extension.theme.StudioPrefs;
 import dev.mygboard.extension.theme.StudioPresetLibrary;
@@ -43,6 +44,7 @@ import static dev.mygboard.extension.theme.StudioPrefs.*;
 /** Only the options pane is replaced while editing. The input connection stays alive. */
 public final class MyGboardSettingsActivity extends Activity {
     private static final int REQ_PICK_FONT = 4101;
+    private static final int REQ_PICK_BG = 4102;
     private static final String[] TABS = {"Presets", "Shape", "Color", "Effects", "Backup"};
     private static final String[] ACCENTS = {"Preset", "Monet", "Blue", "Red", "Green", "Amber", "Violet", "Cyan"};
     private final int[] positions = new int[TABS.length];
@@ -70,6 +72,7 @@ public final class MyGboardSettingsActivity extends Activity {
         density = getResources().getDisplayMetrics().density;
         prefs = StudioPrefs.get(this);
         StudioTypefaceLoader.ensureLoaded(this);
+        StudioBackgroundManager.ensureLoaded(this);
         compact = getResources().getConfiguration().screenHeightDp < 510;
         boolean show = state == null ? !compact : state.getBoolean("ime");
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
@@ -110,6 +113,14 @@ public final class MyGboardSettingsActivity extends Activity {
                 Toast.makeText(this, "Custom font imported", Toast.LENGTH_SHORT).show();
             } else {
                 Toast.makeText(this, "Could not load font (.ttf or .otf, max 16 MB)", Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_PICK_BG && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            boolean ok = StudioBackgroundManager.importBackground(this, data.getData());
+            if (ok) {
+                refresh();
+                Toast.makeText(this, "Background photo updated", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "Could not load image (max 16 MB)", Toast.LENGTH_SHORT).show();
             }
         }
     }
@@ -505,6 +516,20 @@ public final class MyGboardSettingsActivity extends Activity {
         slider(surfaces, "Accent tint", KEY_SURFACE_TINT, cfg.surfaceTint, cfg.resolvedSurfaceTint(night),
                 -1, 0, 100, "%");
         choice(surfaces, "Texture", KEY_TEXTURE_MODE, cfg.textureMode, -1, "Auto", "Clean", "Dots", "Scanlines");
+        slider(surfaces, "Gradient sheen", KEY_PANEL_GRADIENT_PCT, cfg.panelGradientPct, cfg.panelGradientPct,
+                0, 0, 100, "%");
+        boolean hasBg = StudioBackgroundManager.hasBackground(this);
+        action(surfaces, hasBg ? "Replace background photo" : "Import background photo", false, this::launchBgPicker);
+        if (hasBg) {
+            long kb = Math.max(1L, StudioBackgroundManager.backgroundSizeBytes(this) / 1024L);
+            surfaces.addView(text("Photo loaded (" + kb + " KB). Adjust Panel opacity above to dim it.", 12, secondary));
+            slider(surfaces, "Photo blur", KEY_BG_BLUR_PCT, cfg.bgBlurPct, cfg.bgBlurPct,
+                    25, 0, 100, "%");
+            action(surfaces, "Remove background photo", false, () -> {
+                StudioBackgroundManager.removeBackground(this);
+                refresh();
+            });
+        }
     }
 
     private void effects() {
@@ -557,6 +582,15 @@ public final class MyGboardSettingsActivity extends Activity {
             if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Settings copied", Toast.LENGTH_SHORT).show();
         });
         action(actions, "Import JSON", false, () -> editValue(true));
+        if (!StudioPresetLibrary.list(this).isEmpty()) {
+            action(actions, "Copy all saved themes JSON", false, () -> {
+                ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                if (clipboard == null) return;
+                clipboard.setPrimaryClip(ClipData.newPlainText("My Gboard Saved Themes", StudioPresetLibrary.exportAllJson(this)));
+                if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Saved themes copied", Toast.LENGTH_SHORT).show();
+            });
+        }
+        action(actions, "Import saved themes JSON", false, this::promptImportLibrary);
         section("Restore defaults");
         note("Keep your light and dark presets, theme mode and Studio switch. Reset all other settings.");
         LinearLayout reset = card();
@@ -589,6 +623,43 @@ public final class MyGboardSettingsActivity extends Activity {
         json.setTypeface(Typeface.MONOSPACE);
         json.setTextIsSelectable(true);
         card().addView(json);
+    }
+
+    private void launchBgPicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            startActivityForResult(intent, REQ_PICK_BG);
+        } catch (Throwable ignored) {
+            Toast.makeText(this, "No image picker available", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void promptImportLibrary() {
+        boolean restoreKeyboard = imeOpen;
+        EditText field = new EditText(this);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setTypeface(Typeface.MONOSPACE);
+        field.setTextSize(13);
+        field.setHint("Paste exported saved themes bundle JSON");
+        field.setMinLines(4);
+        field.setMaxLines(9);
+        LinearLayout wrapper = column();
+        wrapper.setPadding(dp(20), dp(8), dp(20), 0);
+        wrapper.addView(field);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Import saved themes")
+                .setView(wrapper)
+                .setPositiveButton("Import", (d, w) -> {
+                    int count = StudioPresetLibrary.importAllJson(this, field.getText().toString());
+                    Toast.makeText(this, count > 0 ? "Imported " + count + " theme(s)" : "Invalid theme bundle JSON", Toast.LENGTH_SHORT).show();
+                    if (count > 0) render();
+                })
+                .setNegativeButton("Cancel", null)
+                .create();
+        if (restoreKeyboard) dialog.setOnDismissListener(d -> input.postDelayed(() -> showKeyboard(true), 120));
+        dialog.show();
     }
 
     private void launchFontPicker() {
@@ -678,6 +749,7 @@ public final class MyGboardSettingsActivity extends Activity {
                 + "\nAGSL shaders: " + (agslOk ? "Available (API 33+)" : "Canvas fallback")
                 + "\nO-Haptics motor: " + (oplusOk ? "Detected" : "Standard haptics")
                 + "\nCustom font: " + (customFont ? (StudioTypefaceLoader.customFontSizeBytes(this) / 1024L) + " KB" : "None")
+                + "\nBackground photo: " + (StudioBackgroundManager.hasBackground(this) ? Math.max(1L, StudioBackgroundManager.backgroundSizeBytes(this) / 1024L) + " KB" : "None")
                 + "\nSaved themes: " + savedCount
                 + "\nKeyboard hook: " + (hooked ? "Attached" : "Standby");
     }

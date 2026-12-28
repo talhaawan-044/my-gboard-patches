@@ -122,8 +122,22 @@ final class KeyboardPreview extends View {
             canvas.drawRoundRect(box, corner, corner, paint);
             paint.setShader(null);
         }
-        paint.setColor(colors.panelFill);
-        canvas.drawRoundRect(box, corner, corner, paint);
+        if (config.panelGradientPct > 0) {
+            int base = colors.panelFill;
+            int alpha = base & 0xFF000000;
+            float t = (config.panelGradientPct / 100f) * 0.28f;
+            int acc = colors.enterAccent;
+            int r = Math.round(((base >> 16) & 0xFF) + (((acc >> 16) & 0xFF) - ((base >> 16) & 0xFF)) * t);
+            int g = Math.round(((base >> 8) & 0xFF) + (((acc >> 8) & 0xFF) - ((base >> 8) & 0xFF)) * t);
+            int b = Math.round((base & 0xFF) + ((acc & 0xFF) - (base & 0xFF)) * t);
+            paint.setShader(new LinearGradient(0, 0, 0, h, alpha | (r << 16) | (g << 8) | b, base, Shader.TileMode.CLAMP));
+            paint.setColor(Color.WHITE);
+            canvas.drawRoundRect(box, corner, corner, paint);
+            paint.setShader(null);
+        } else {
+            paint.setColor(colors.panelFill);
+            canvas.drawRoundRect(box, corner, corner, paint);
+        }
         float pad = (config.sidePaddingDp + 6) * unit, gap = 5 * unit;
         String[][] rows = small ? SAMPLE : ROWS;
         float rowH = (h - 22 * unit - (rows.length - 1) * gap) / rows.length;

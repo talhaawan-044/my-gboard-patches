@@ -96,6 +96,61 @@ public final class StudioPresetLibrary {
         return removed && writeAll(StudioPrefs.get(context), items);
     }
 
+    public static String exportAllJson(Context context) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (SavedTheme item : list(context)) {
+                JSONObject obj = new JSONObject();
+                obj.put("name", item.name);
+                obj.put("json", item.json);
+                obj.put("ts", item.savedAtMs);
+                arr.put(obj);
+            }
+            JSONObject root = new JSONObject();
+            root.put("libraryVersion", 1);
+            root.put("themes", arr);
+            return root.toString(2);
+        } catch (Throwable ignored) {
+            return "{\"libraryVersion\":1,\"themes\":[]}";
+        }
+    }
+
+    public static int importAllJson(Context context, String rawJson) {
+        if (context == null || rawJson == null || rawJson.length() > 262144) return 0;
+        try {
+            JSONObject root = new JSONObject(rawJson.trim());
+            JSONArray arr = root.optJSONArray("themes");
+            if (arr == null) return 0;
+            List<SavedTheme> current = list(context);
+            int added = 0;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                String name = item.optString("name", "").trim();
+                String json = item.optString("json", "").trim();
+                if (name.isEmpty() || json.isEmpty()) continue;
+                if (name.length() > MAX_NAME_LENGTH) name = name.substring(0, MAX_NAME_LENGTH);
+                long ts = item.optLong("ts", System.currentTimeMillis());
+                for (int j = current.size() - 1; j >= 0; j--) {
+                    if (current.get(j).name.equalsIgnoreCase(name)) {
+                        current.remove(j);
+                    }
+                }
+                current.add(new SavedTheme(name, json, ts));
+                added++;
+            }
+            while (current.size() > MAX_SAVED_PRESETS) {
+                current.remove(current.size() - 1);
+            }
+            if (added > 0) {
+                writeAll(StudioPrefs.get(context), current);
+            }
+            return added;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
     private static boolean writeAll(SharedPreferences prefs, List<SavedTheme> items) {
         try {
             JSONArray arr = new JSONArray();

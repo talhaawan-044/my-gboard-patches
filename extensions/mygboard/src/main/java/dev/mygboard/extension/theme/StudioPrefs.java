@@ -83,6 +83,8 @@ public final class StudioPrefs {
     public static final String KEY_OPLUS_HAPTICS = "oplus_haptics_enabled";
     public static final String KEY_HAPTIC_MODE = "haptic_mode";
     public static final String KEY_SPACEBAR_TEXT = "spacebar_text";
+    public static final String KEY_PANEL_GRADIENT_PCT = "panel_gradient_pct";
+    public static final String KEY_BG_BLUR_PCT = "bg_blur_pct";
     public static final String KEY_RESPECT_POWER_MODE = "respect_power_mode";
     public static final String KEY_HIDE_SUB_LABELS = "hide_sub_labels";
     public static final String KEY_OPPO_ICONS = "oppo_icons_enabled";
@@ -241,6 +243,8 @@ public final class StudioPrefs {
         public final boolean oplusHapticsEnabled;
         public final int hapticMode;
         public final String spacebarText;
+        public final int panelGradientPct;
+        public final int bgBlurPct;
         public final boolean respectPowerMode;
         public final boolean hideSubLabels;
         public final boolean oppoIconsEnabled;
@@ -295,6 +299,8 @@ public final class StudioPrefs {
             hapticMode = number(sp, KEY_HAPTIC_MODE, defaultHaptic, HAPTIC_STOCK, HAPTIC_OPLUS);
             String rawSpace = sp == null ? "" : sp.getString(KEY_SPACEBAR_TEXT, "");
             spacebarText = rawSpace == null ? "" : (rawSpace.length() > 24 ? rawSpace.substring(0, 24) : rawSpace);
+            panelGradientPct = number(sp, KEY_PANEL_GRADIENT_PCT, 0, 0, 100);
+            bgBlurPct = number(sp, KEY_BG_BLUR_PCT, 25, 0, 100);
             respectPowerMode = sp == null || sp.getBoolean(KEY_RESPECT_POWER_MODE, true);
             hideSubLabels = sp != null && sp.getBoolean(KEY_HIDE_SUB_LABELS, false);
             oppoIconsEnabled = sp == null || sp.getBoolean(KEY_OPPO_ICONS, true);

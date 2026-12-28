@@ -93,6 +93,8 @@ final class StudioBackup {
             new Field("oplusHaptics", KEY_OPLUS_HAPTICS, c -> c.oplusHapticsEnabled),
             new Field("hapticMode", KEY_HAPTIC_MODE, c -> c.hapticMode, HAPTIC_STOCK, HAPTIC_OPLUS),
             new Field("spacebarText", KEY_SPACEBAR_TEXT, c -> c.spacebarText),
+            new Field("panelGradientPct", KEY_PANEL_GRADIENT_PCT, c -> c.panelGradientPct, 0, 100),
+            new Field("bgBlurPct", KEY_BG_BLUR_PCT, c -> c.bgBlurPct, 0, 100),
             new Field("respectPowerMode", KEY_RESPECT_POWER_MODE, c -> c.respectPowerMode),
             new Field("hideSubLabels", KEY_HIDE_SUB_LABELS, c -> c.hideSubLabels),
             new Field("oppoIconsEnabled", KEY_OPPO_ICONS, c -> c.oppoIconsEnabled),

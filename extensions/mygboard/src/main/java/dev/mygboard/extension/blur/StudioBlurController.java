@@ -28,6 +28,7 @@ import dev.mygboard.extension.drawable.CouiPanelContourDrawable;
 import dev.mygboard.extension.drawable.StudioPanelTextureDrawable;
 import dev.mygboard.extension.drawable.SafeBlurLayerDrawable;
 import dev.mygboard.extension.theme.StudioPalette;
+import dev.mygboard.extension.theme.StudioBackgroundManager;
 import dev.mygboard.extension.theme.StudioPrefs;
 
 /**
@@ -60,6 +61,11 @@ public final class StudioBlurController {
     private float appliedTopRadius = -1f;
     private float appliedBottomRadius = -1f;
     private int appliedPanelFill = 0;
+    private int appliedGradientPct = -1;
+    private int appliedGradientAccent = 0;
+    private StudioBackgroundManager.BackdropDrawable customBgDrawable;
+    private android.graphics.drawable.LayerDrawable customBgComposite;
+    private android.graphics.Bitmap appliedCustomBmp;
 
     // Top luminous contour overlay on .keyboard-base-area
     private View contourHost;
@@ -146,9 +152,10 @@ public final class StudioBlurController {
                     && BLUR_FAILURES.get() < MAX_BLUR_FAILURES;
             if (canBlur) ensureHiddenApiReady();
 
-            int fill = requested && !canBlur ? palette.panelFill | 0xFF000000 : palette.panelFill;
+            boolean hasCustomBg = StudioBackgroundManager.hasBackground(keyboardRoot.getContext());
+            int fill = (requested && !canBlur && !hasCustomBg) ? palette.panelFill | 0xFF000000 : palette.panelFill;
             applyRootGlassBackground(keyboardRoot, canBlur ? radius : 0,
-                    topRadius, isDocked ? 0f : topRadius, fill);
+                    topRadius, isDocked ? 0f : topRadius, fill, cfg.panelGradientPct, palette.enterAccent, cfg.bgBlurPct);
             if (wantNav) {
                 if (rawBlurDrawable == null || !updateNavigationStrip(inputView, radius, appliedPanelFill)) {
                     updateSolidNavigationStrip(inputView, appliedPanelFill);
@@ -174,7 +181,10 @@ public final class StudioBlurController {
             int blurRadiusPx,
             float topRadius,
             float bottomRadius,
-            int panelFill) {
+            int panelFill,
+            int gradientPct,
+            int accentColor,
+            int bgBlurPct) {
         Object token = root.getWindowToken();
         boolean rootChanged = (blurRoot != root)
                 || (token != null && blurWindowToken != null && token != blurWindowToken)
@@ -194,10 +204,21 @@ public final class StudioBlurController {
             panelTintDrawable = new GradientDrawable();
             panelTintDrawable.setShape(GradientDrawable.RECTANGLE);
         }
+        int safeGrad = Math.max(0, Math.min(100, gradientPct));
         if (appliedPanelFill != panelFill
+                || appliedGradientPct != safeGrad
+                || appliedGradientAccent != accentColor
                 || Math.abs(appliedTopRadius - topRadius) >= 0.25f
                 || Math.abs(appliedBottomRadius - bottomRadius) >= 0.25f) {
-            panelTintDrawable.setColor(panelFill);
+            if (safeGrad > 0) {
+                int alpha = panelFill & 0xFF000000;
+                float t = (safeGrad / 100f) * 0.28f;
+                int topColor = alpha | blendRgb(panelFill, accentColor, t);
+                panelTintDrawable.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+                panelTintDrawable.setColors(new int[]{topColor, panelFill});
+            } else {
+                panelTintDrawable.setColor(panelFill);
+            }
             panelTintDrawable.setCornerRadii(new float[]{
                     topRadius, topRadius,
                     topRadius, topRadius,
@@ -205,6 +226,35 @@ public final class StudioBlurController {
                     bottomRadius, bottomRadius
             });
             appliedPanelFill = panelFill;
+            appliedGradientPct = safeGrad;
+            appliedGradientAccent = accentColor;
+        }
+
+        android.graphics.Bitmap customBmp = StudioBackgroundManager.getBitmap(root.getContext(), bgBlurPct);
+        if (customBmp != null) {
+            if (customBgDrawable == null) {
+                customBgDrawable = new StudioBackgroundManager.BackdropDrawable();
+            }
+            if (appliedCustomBmp != customBmp
+                    || Math.abs(appliedTopRadius - topRadius) >= 0.25f
+                    || Math.abs(appliedBottomRadius - bottomRadius) >= 0.25f) {
+                customBgDrawable.update(customBmp, topRadius, bottomRadius);
+                appliedCustomBmp = customBmp;
+            }
+            if (customBgComposite == null) {
+                customBgComposite = new android.graphics.drawable.LayerDrawable(
+                        new Drawable[]{customBgDrawable, panelTintDrawable});
+            }
+            if (root.getBackground() != customBgComposite) {
+                root.setBackground(customBgComposite);
+            }
+            appliedTopRadius = topRadius;
+            appliedBottomRadius = bottomRadius;
+            applyRoundedClipOutline(root, topRadius, bottomRadius);
+            return;
+        } else {
+            appliedCustomBmp = null;
+            customBgComposite = null;
         }
 
         if (blurRadiusPx > 0) {
@@ -221,7 +271,7 @@ public final class StudioBlurController {
                         root.post(() -> {
                             if (root == blurRoot && root.getBackground() == compositeBackground) {
                                 applyRootGlassBackground(root, 0, appliedTopRadius, appliedBottomRadius,
-                                        appliedPanelFill | 0xFF000000);
+                                        appliedPanelFill | 0xFF000000, appliedGradientPct, appliedGradientAccent, 0);
                                 clearNavigationStrip();
                             }
                         });
@@ -270,6 +320,19 @@ public final class StudioBlurController {
 
         // Clip panel children (header/body/candidates) cleanly to the rounded top panel outline
         applyRoundedClipOutline(root, topRadius, bottomRadius);
+    }
+
+    private static int blendRgb(int base, int overlay, float t) {
+        int br = (base >> 16) & 0xFF;
+        int bg = (base >> 8) & 0xFF;
+        int bb = base & 0xFF;
+        int or = (overlay >> 16) & 0xFF;
+        int og = (overlay >> 8) & 0xFF;
+        int ob = overlay & 0xFF;
+        int r = Math.round(br + (or - br) * t);
+        int g = Math.round(bg + (og - bg) * t);
+        int b = Math.round(bb + (ob - bb) * t);
+        return (r << 16) | (g << 8) | b;
     }
 
     private void applyRoundedClipOutline(View root, float topRadius, float bottomRadius) {
