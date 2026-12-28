@@ -1,4 +1,6 @@
 .gradle/
+.kotlin/
+/patches-list.json
 build/
 patches/build/
 extensions/**/build/

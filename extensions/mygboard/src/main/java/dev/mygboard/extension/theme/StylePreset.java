@@ -73,8 +73,8 @@ public final class StylePreset {
             this.pillRgb = pillRgb;
             this.chipRgb = chipRgb;
             this.popupRgb = popupRgb;
-            this.primaryText = primaryText;
-            this.secondaryText = secondaryText;
+            this.primaryText = 0xFF000000 | primaryText;
+            this.secondaryText = 0xFF000000 | secondaryText;
             this.borderRgb = borderRgb;
             this.borderAlpha = borderAlpha;
             this.enterAccent = enterAccent;
@@ -154,13 +154,13 @@ public final class StylePreset {
     public static final StylePreset[] ALL = new StylePreset[]{
             new StylePreset(
                     ID_LIQUID_GLASS, "Liquid Glass", "Blur + Rim",
-                    11, 26, 56, 48, 22, 0.8f, ENTER_SOLID, FONT_GEOMETRIC, TEXTURE_NONE,
+                    10, 24, 56, 78, 16, 0.6f, ENTER_SOLID, FONT_GEOMETRIC, TEXTURE_NONE,
                     true, false, false, false, false, true, 0xFF60A5FA,
                     new ModePalette(
-                            0x141A2E, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0x1E2538,
-                            0xF8FAFC, 0xCBD5E1, 0xFFFFFF, 0.24f, 0xFF60A5FA, 0xFF0B1020, 0x3A000000, 0x20FFFFFF),
+                            0x0C1222, 0xE2EBFF, 0xB1C5F4, 0xB1C5F4, 0xE2EBFF, 0xB1C5F4, 0xB1C5F4, 0x1E2538,
+                            0xFFFFFF, 0xE6EEFF, 0xFFFFFF, 0.22f, 0xFF60A5FA, 0xFF0B1020, 0x3A000000, 0x20FFFFFF),
                     new ModePalette(
-                            0xF2F5FA, 0xFFFFFF, 0xE2E8F0, 0xCBD5E1, 0xFFFFFF, 0xFFFFFF, 0xE2E8F0, 0xF8FAFC,
+                            0xE2E8F3, 0xFFFFFF, 0xBECCE2, 0xA6BCDD, 0xFFFFFF, 0xFFFFFF, 0xD4E0F2, 0xF8FAFC,
                             0x0F172A, 0x334155, 0xFFFFFF, 0.85f, 0xFF2563EB, 0xFFFFFFFF, 0x1C0F172A, 0x18000000)
             ),
             new StylePreset(

@@ -28,7 +28,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build Android patch bundle
-        run: ./gradlew :patches:buildAndroid :patches:generatePatchesList
+        run: ./gradlew :extensions:mygboard:testDebugUnitTest :patches:buildAndroid :patches:generatePatchesList
 
       - name: Validate release metadata
         id: metadata

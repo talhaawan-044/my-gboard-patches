@@ -37,13 +37,7 @@ public final class StudioMotionRuntime {
             if (!StudioPrefs.isUserUnlocked(context)) return;
 
             StudioPrefs.Config cfg = StudioPrefs.snapshot(context);
-            if (!cfg.enabled) {
-                if (keyView.getScaleX() != 1f || keyView.getScaleY() != 1f) {
-                    keyView.setScaleX(1f);
-                    keyView.setScaleY(1f);
-                }
-                return;
-            }
+            if (!cfg.enabled) return;
 
             // Skip candidate suggestion chips that don't represent tactile keycaps
             Object tag = keyView.getTag();

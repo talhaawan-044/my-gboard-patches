@@ -29,7 +29,12 @@ public final class CouiContourShaderEngine {
     public static final int STYLE_ACTION = 3;
     public static final int STYLE_POPUP = 4;
 
-    private static final LruCache<String, Bitmap> BITMAP_CACHE = new LruCache<>(64);
+    private static final LruCache<String, Bitmap> BITMAP_CACHE = new LruCache<>(4 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return value.getAllocationByteCount();
+        }
+    };
     private static final Object SHADER_LOCK = new Object();
     private static final Paint AGSL_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -55,8 +60,8 @@ public final class CouiContourShaderEngine {
             + "uniform float uActionSheen;\n"
             + "uniform float uIsCircle;\n"
             + "const float EPS = 1e-6;\n"
-            + "float rand2(vec2 p) {\n"
-            + "    return fract(sin(dot(p.yx, vec2(79.1214, 78.233))) * 43760.5453);\n"
+            + "float rand2(float2 p) {\n"
+            + "    return fract(sin(dot(p.yx, float2(79.1214, 78.233))) * 43760.5453);\n"
             + "}\n"
             + "float softLight(float A, float B) {\n"
             + "    float l = B - (1.0 - 2.0 * A) * B * (1.0 - B);\n"
@@ -67,17 +72,17 @@ public final class CouiContourShaderEngine {
             + "    x = max(x, 1e-8);\n"
             + "    return exp2(log2(x) * n);\n"
             + "}\n"
-            + "float lpNorm(vec2 v, float n) {\n"
+            + "float lpNorm(float2 v, float n) {\n"
             + "    v = abs(v);\n"
             + "    float m = max(v.x, v.y);\n"
             + "    if (m < 1e-8) return 0.0;\n"
-            + "    vec2 u = v / m;\n"
+            + "    float2 u = v / m;\n"
             + "    float s = powFast(u.x, n) + powFast(u.y, n);\n"
             + "    return m * exp2(log2(max(s, EPS)) / n);\n"
             + "}\n"
-            + "float sdSquircle(vec2 p, vec2 halfSize, float r, float n) {\n"
+            + "float sdSquircle(float2 p, float2 halfSize, float r, float n) {\n"
             + "    float clampedR = clamp(r, 0.0, min(halfSize.x, halfSize.y));\n"
-            + "    vec2 q = abs(p) - halfSize + vec2(clampedR);\n"
+            + "    float2 q = abs(p) - halfSize + float2(clampedR);\n"
             + "    if (q.x > 0.0 && q.y > 0.0) {\n"
             + "        return lpNorm(q, max(n, 2.0)) - clampedR;\n"
             + "    }\n"
@@ -185,7 +190,7 @@ public final class CouiContourShaderEngine {
         int qBotR = Math.round(bottomRadiusPx * 2f);
         int qLine = Math.round(lineAlpha * 100f);
         int qGlow = Math.round(innerGlowAlpha * 100f);
-        String key = width + "x" + height + ":" + qTopR + ":" + qBotR + ":" + style
+        String key = density + ":" + width + "x" + height + ":" + qTopR + ":" + qBotR + ":" + style
                 + ":" + fillArgb + ":" + qLine + ":" + qGlow + ":" + (dark ? 1 : 0) + ":" + shadowColor;
 
         Bitmap cached = BITMAP_CACHE.get(key);
@@ -228,6 +233,16 @@ public final class CouiContourShaderEngine {
             boolean dark,
             int shadowColor) {
         if (width <= 0 || height <= 0) return;
+        // Flat presets need only a rounded fill. Avoid shader setup and bitmap allocation.
+        if (lineAlpha == 0 && innerGlowAlpha == 0 && topRadiusPx == bottomRadiusPx
+                && (dark || shadowColor == 0)) {
+            if (Color.alpha(fillArgb) == 0) return;
+            int savedColor = bitmapPaint.getColor();
+            bitmapPaint.setColor(fillArgb);
+            canvas.drawRoundRect(0f, 0f, width, height, topRadiusPx, topRadiusPx, bitmapPaint);
+            bitmapPaint.setColor(savedColor);
+            return;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && canvas.isHardwareAccelerated()) {
             drawSurfaceToCanvas(canvas, width, height, topRadiusPx, bottomRadiusPx, density,
                     style, fillArgb, lineAlpha, innerGlowAlpha, dark, shadowColor);

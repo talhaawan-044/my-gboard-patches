@@ -2,12 +2,13 @@ package dev.mygboard.extension.motion;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
-import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
-import android.os.Build;
+import android.animation.StateListAnimator;
+import android.graphics.ColorFilter;
+import android.view.ViewOutlineProvider;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -23,15 +24,66 @@ import dev.mygboard.extension.theme.StudioPalette;
 import dev.mygboard.extension.theme.StudioPrefs;
 import dev.mygboard.extension.theme.StudioTypefaceLoader;
 
-/**
- * Bytecode hook entry points invoked from Gboard popup views:
- * - POPUP_GLASS ("Minimal Monochrome"): clean, understated monochrome rounded surface with crisp
- *   pure-white/ink typography, subtle rim & zero purple Material tint.
- * - POPUP_STOCK ("Stock Gboard"): restores Gboard's native popup appearance cleanly.
- */
+/** Apply the active palette to key popups and restore stock views when they are reused. */
 public final class StudioPopupRuntime {
     private static final DecelerateInterpolator MINIMAL_POP_INTERPOLATOR = new DecelerateInterpolator(1.8f);
     private static final WeakHashMap<View, ViewTreeObserver.OnPreDrawListener> PRE_DRAW_HOOKS = new WeakHashMap<>();
+
+    private static final WeakHashMap<View, Original> ORIGINALS = new WeakHashMap<>();
+
+    private static final class Original {
+        final ColorStateList backgroundTint, text, imageTint;
+        final ColorFilter filter;
+        final Typeface font;
+        final Drawable foreground;
+        final StateListAnimator animator;
+        final ViewOutlineProvider outline;
+        final boolean clipped;
+        final float elevation;
+        final float scaleX, scaleY, alpha;
+        boolean animated;
+
+        Original(View view) {
+            backgroundTint = view.getBackgroundTintList();
+            foreground = view.getForeground();
+            animator = view.getStateListAnimator();
+            outline = view.getOutlineProvider();
+            clipped = view.getClipToOutline();
+            elevation = view.getElevation();
+            text = view instanceof TextView tv ? tv.getTextColors() : null;
+            font = view instanceof TextView tv ? tv.getTypeface() : null;
+            imageTint = view instanceof ImageView img ? img.getImageTintList() : null;
+            filter = view instanceof ImageView img ? img.getColorFilter() : null;
+            scaleX = view.getScaleX();
+            scaleY = view.getScaleY();
+            alpha = view.getAlpha();
+        }
+
+        void restore(View view) {
+            if (animated) {
+                view.animate().cancel();
+                view.setScaleX(scaleX);
+                view.setScaleY(scaleY);
+                view.setAlpha(alpha);
+            }
+            if (view.getBackground() instanceof CouiGlassKeyDrawable glass) {
+                view.setBackground(glass.getOriginal());
+                view.setForeground(foreground);
+                view.setStateListAnimator(animator);
+                view.setOutlineProvider(outline);
+                view.setClipToOutline(clipped);
+                view.setElevation(elevation);
+            }
+            view.setBackgroundTintList(backgroundTint);
+            if (view instanceof TextView tv) {
+                tv.setTextColor(text);
+                tv.setTypeface(font);
+            } else if (view instanceof ImageView img) {
+                img.setImageTintList(imageTint);
+                img.setColorFilter(filter);
+            }
+        }
+    }
 
     private StudioPopupRuntime() {
     }
@@ -56,7 +108,7 @@ public final class StudioPopupRuntime {
             ViewTreeObserver.OnPreDrawListener listener = () -> {
                 try {
                     if (popupView.isAttachedToWindow() && popupView.getVisibility() == View.VISIBLE) {
-                        enforcePreDrawState(popupView);
+                        applyPopupBehavior(popupView, false);
                     }
                 } catch (Throwable ignored) {
                 }
@@ -82,32 +134,11 @@ public final class StudioPopupRuntime {
                         }
                     }
                     v.removeOnAttachStateChangeListener(this);
+                    restorePopupTree(v);
                 }
             });
         } catch (Throwable ignored) {
         }
-    }
-
-    private static void enforcePreDrawState(View popupView) {
-        Context context = popupView.getContext();
-        if (!StudioPrefs.isUserUnlocked(context)) return;
-        StudioPrefs.Config cfg = StudioPrefs.snapshot(context);
-
-        if (!cfg.enabled || cfg.popupMode == StudioPrefs.POPUP_STOCK) {
-            if (popupView.getAlpha() < 0.99f) popupView.setAlpha(1f);
-            if (popupView.getScaleX() < 0.05f || popupView.getScaleY() < 0.05f) {
-                popupView.setScaleX(1f);
-                popupView.setScaleY(1f);
-            }
-            restorePopupTree(popupView);
-            return;
-        }
-
-        StudioPalette palette = StudioPalette.resolve(context, cfg);
-        float density = context.getResources().getDisplayMetrics().density;
-        float radiusPx = Math.max(cfg.resolvedKeyCornerDp(palette.dark), 0f) * density;
-        Typeface tf = cfg.oppoFontEnabled ? StudioTypefaceLoader.getTypeface(palette.fontFamily, palette.boldLabels) : null;
-        stylePopupTree(popupView, palette, cfg, tf, density, radiusPx);
     }
 
     private static void applyPopupBehavior(View popupView, boolean animate) {
@@ -118,15 +149,10 @@ public final class StudioPopupRuntime {
 
             StudioPrefs.Config cfg = StudioPrefs.snapshot(context);
             if (!cfg.enabled || cfg.popupMode == StudioPrefs.POPUP_STOCK) {
-                popupView.animate().cancel();
-                popupView.setAlpha(1f);
-                popupView.setScaleX(1f);
-                popupView.setScaleY(1f);
-                restorePopupTree(popupView);
+                if (ORIGINALS.containsKey(popupView)) restorePopupTree(popupView);
                 return;
             }
 
-            popupView.setAlpha(1f);
             StudioPalette palette = StudioPalette.resolve(context, cfg);
             float density = context.getResources().getDisplayMetrics().density;
             float radiusPx = Math.max(cfg.resolvedKeyCornerDp(palette.dark), 0f) * density;
@@ -136,12 +162,7 @@ public final class StudioPopupRuntime {
 
             if (animate && cfg.effectiveSpring(context)) {
                 popupView.animate().cancel();
-                int w = popupView.getWidth();
-                int h = popupView.getHeight();
-                if (w > 0 && h > 0) {
-                    popupView.setPivotX(w * 0.5f);
-                    popupView.setPivotY(h);
-                }
+                ORIGINALS.get(popupView).animated = true;
                 popupView.setScaleX(0.93f);
                 popupView.setScaleY(0.93f);
                 popupView.setAlpha(0.86f);
@@ -152,9 +173,6 @@ public final class StudioPopupRuntime {
                         .setDuration(80L)
                         .setInterpolator(MINIMAL_POP_INTERPOLATOR)
                         .start();
-            } else {
-                popupView.setScaleX(1f);
-                popupView.setScaleY(1f);
             }
         } catch (Throwable ignored) {
         }
@@ -162,10 +180,8 @@ public final class StudioPopupRuntime {
 
     private static void restorePopupTree(View view) {
         if (view == null) return;
-        Drawable bg = view.getBackground();
-        if (bg instanceof CouiGlassKeyDrawable glass) {
-            view.setBackground(glass.getOriginal());
-        }
+        Original state = ORIGINALS.remove(view);
+        if (state != null) state.restore(view);
         if (view instanceof ViewGroup group) {
             for (int i = 0, c = group.getChildCount(); i < c; i++) {
                 restorePopupTree(group.getChildAt(i));
@@ -181,6 +197,7 @@ public final class StudioPopupRuntime {
             float density,
             float radiusPx) {
         if (view == null) return;
+        ORIGINALS.computeIfAbsent(view, Original::new);
         Drawable bg = view.getBackground();
         Object rawTag = view.getTag();
         String tag = rawTag instanceof String ? (String) rawTag : "";
@@ -191,11 +208,9 @@ public final class StudioPopupRuntime {
 
         if (isHighlight && bg != null) {
             // Theme long-press selected/highlighted suggestion pill cleanly without Material purple/blue bleed
-            view.setBackgroundTintList(null);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                view.setForeground(null);
-            }
-            view.setStateListAnimator(null);
+            if (view.getBackgroundTintList() != null) view.setBackgroundTintList(null);
+            view.setForeground(null);
+            if (view.getStateListAnimator() != null) view.setStateListAnimator(null);
 
             CouiGlassKeyDrawable glass;
             if (bg instanceof CouiGlassKeyDrawable existing) {
@@ -213,7 +228,7 @@ public final class StudioPopupRuntime {
                     highlightFill,
                     highlightFill,
                     highlightRadius,
-                    cfg.effectiveKeyContour(view.getContext(), palette.dark) ? (palette.dark ? 0.14f : 0.35f) : 0f,
+                    (cfg.keyContour && palette.rimGlow) ? (palette.dark ? 0.14f : 0.35f) : 0f,
                     0f,
                     palette.dark,
                     0,
@@ -221,11 +236,11 @@ public final class StudioPopupRuntime {
                     palette.configVersion);
         } else if (isPopupBubble) {
             // Strip Material tint & circular outline clip so the clean monochrome rounded card renders purely
-            view.setBackgroundTintList(null);
-            view.setClipToOutline(false);
-            view.setOutlineProvider(null);
-            view.setElevation(0f);
-            view.setStateListAnimator(null);
+            if (view.getBackgroundTintList() != null) view.setBackgroundTintList(null);
+            if (view.getClipToOutline()) view.setClipToOutline(false);
+            if (view.getOutlineProvider() != null) view.setOutlineProvider(null);
+            if (view.getElevation() != 0) view.setElevation(0f);
+            if (view.getStateListAnimator() != null) view.setStateListAnimator(null);
 
             CouiGlassKeyDrawable glass;
             if (bg instanceof CouiGlassKeyDrawable existing) {
@@ -241,10 +256,10 @@ public final class StudioPopupRuntime {
             // Follow active theme mode/solid tier cleanly with monochrome popup active fill
             int monoFill = palette.popupFill;
             int monoActive = palette.dark ? 0xFF3A3A3E : 0xFFE5E6E8;
-            float lineAlpha = cfg.effectiveKeyContour(view.getContext(), palette.dark)
+            float lineAlpha = (cfg.keyContour && palette.rimGlow)
                     ? (palette.dark ? palette.keyContourLineAlpha * 0.85f : 0.25f)
                     : 0f;
-            float glowAlpha = cfg.effectiveKeyContour(view.getContext(), palette.dark)
+            float glowAlpha = (cfg.keyContour && palette.rimGlow)
                     ? (palette.dark ? palette.keyInnerGlowAlpha * 0.65f : 0.04f)
                     : 0f;
 
@@ -258,21 +273,18 @@ public final class StudioPopupRuntime {
                     palette.keyShadowColor,
                     false,
                     palette.configVersion);
-        } else if (view.getBackgroundTintList() != null) {
-            view.setBackgroundTintList(null);
         }
 
         if (view instanceof TextView tv) {
             if (tf != null && tv.getTypeface() != tf) {
                 tv.setTypeface(tf);
             }
-            // Crisp monochrome glyph (pure white in dark mode, deep charcoal ink in light mode)
-            tv.setTextColor(palette.dark ? 0xF5FFFFFF : 0xE6000000);
+            if (tv.getCurrentTextColor() != palette.primaryText) tv.setTextColor(palette.primaryText);
         } else if (view instanceof ImageView img) {
             if (!isPopupMediaImage(img, lowerTag)) {
-                int iconColor = palette.dark ? 0xF5FFFFFF : 0xE6000000;
-                img.setImageTintList(ColorStateList.valueOf(iconColor));
-                img.setColorFilter(iconColor, PorterDuff.Mode.SRC_IN);
+                if (img.getColorFilter() != null) img.clearColorFilter();
+                ColorStateList tint = ColorStateList.valueOf(palette.primaryText);
+                if (img.getImageTintList() != tint) img.setImageTintList(tint);
             }
         }
 

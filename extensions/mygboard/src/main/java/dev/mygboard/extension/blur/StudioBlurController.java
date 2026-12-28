@@ -78,7 +78,9 @@ public final class StudioBlurController {
     private ColorDrawable navTintDrawable;
     private final Rect navBounds = new Rect();
     private int navBlurRadius = -1;
-    private boolean navStripJoined;
+    private Window navWindow;
+    private int originalNavColor;
+    private boolean originalNavContrast;
 
     private boolean coexistingWithExternalBlur;
     private boolean firstCommitScheduled;
@@ -125,8 +127,6 @@ public final class StudioBlurController {
             return;
         }
 
-        ensureHiddenApiReady();
-
         // Check if jasonwu1994's Frosted Glass already owns the background blur layer.
         Drawable currentBg = keyboardRoot.getBackground();
         boolean externalBlur = isExternalFrostedBackground(currentBg);
@@ -137,43 +137,27 @@ public final class StudioBlurController {
                 ? resolveExistingTopRadius(currentBg, configuredTopR)
                 : configuredTopR;
 
-        // Clear any legacy Window-level FLAG_BLUR_BEHIND so only our clipped surface blurs.
-        Window window = resolveWindow(inputView);
-        if (window != null) {
-            try {
-                WindowManager.LayoutParams lp = window.getAttributes();
-                if (lp != null && (lp.flags & WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0) {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-
-        boolean wantBlur = cfg.effectiveBlur(keyboardRoot.getContext(), palette.dark)
-                && isCrossWindowBlurSupported(keyboardRoot.getContext())
-                && BLUR_FAILURES.get() < MAX_BLUR_FAILURES;
-
         if (!externalBlur) {
             boolean wantNav = isDocked && cfg.seamlessNavBar && inputView != null
                     && inputView.getPaddingBottom() > 0;
-            float bottomRadius = isDocked ? 0f : topRadius;
+            int radius = cfg.resolvedBlurRadius(palette.dark);
+            boolean requested = radius > 0 && palette.tier != StudioPrefs.TIER_SOLID;
+            boolean canBlur = requested && isCrossWindowBlurSupported(keyboardRoot.getContext())
+                    && BLUR_FAILURES.get() < MAX_BLUR_FAILURES;
+            if (canBlur) ensureHiddenApiReady();
 
-            if (wantNav && wantBlur) {
-                navStripJoined = updateNavigationStrip(inputView, cfg.resolvedBlurRadius(palette.dark), palette.panelFill);
-                if (navStripJoined && window != null) {
-                    makeWindowNavBarTransparent(window);
+            int fill = requested && !canBlur ? palette.panelFill | 0xFF000000 : palette.panelFill;
+            applyRootGlassBackground(keyboardRoot, canBlur ? radius : 0,
+                    topRadius, isDocked ? 0f : topRadius, fill);
+            if (wantNav) {
+                if (rawBlurDrawable == null || !updateNavigationStrip(inputView, radius, appliedPanelFill)) {
+                    updateSolidNavigationStrip(inputView, appliedPanelFill);
                 }
+                Window window = resolveWindow(inputView);
+                if (window != null && navInputView != null) makeWindowNavBarTransparent(window);
             } else {
                 clearNavigationStrip();
-                navStripJoined = false;
-                if (wantNav && inputView != null && inputView.getPaddingBottom() > 0) {
-                    // Solid tier seamless nav tint matching panel fill
-                    updateSolidNavigationStrip(inputView, palette.panelFill);
-                }
             }
-
-            applyRootGlassBackground(keyboardRoot, wantBlur ? cfg.resolvedBlurRadius(palette.dark) : 0,
-                    topRadius, bottomRadius, palette.panelFill);
         } else {
             // Defer blur & nav strip to external Frosted Glass, clean up ours if previously installed.
             restoreRootBackgroundIfOwned();
@@ -234,7 +218,13 @@ public final class StudioBlurController {
                     compositeBackground.setBlurFailureListener(err -> {
                         BLUR_FAILURES.incrementAndGet();
                         Log.w(TAG, "BackgroundBlurDrawable draw failed; falling back", err);
-                        root.post(this::restoreRootBackgroundIfOwned);
+                        root.post(() -> {
+                            if (root == blurRoot && root.getBackground() == compositeBackground) {
+                                applyRootGlassBackground(root, 0, appliedTopRadius, appliedBottomRadius,
+                                        appliedPanelFill | 0xFF000000);
+                                clearNavigationStrip();
+                            }
+                        });
                     });
                 }
                 if (appliedBlurRadius != blurRadiusPx
@@ -252,7 +242,8 @@ public final class StudioBlurController {
                     scheduleFirstBlurCommit(root);
                 }
             } else {
-                // Blur drawable unavailable on this device: apply frosted solid tint cleanly
+                appliedPanelFill = panelFill | 0xFF000000;
+                panelTintDrawable.setColor(appliedPanelFill);
                 if (root.getBackground() != panelTintDrawable) {
                     root.setBackground(panelTintDrawable);
                 }
@@ -283,6 +274,11 @@ public final class StudioBlurController {
 
     private void applyRoundedClipOutline(View root, float topRadius, float bottomRadius) {
         if (topRadius <= 0.5f && bottomRadius <= 0.5f) {
+            if (root.getOutlineProvider() instanceof PanelClipOutlineProvider) {
+                root.setOutlineProvider(originalRootOutlineProvider);
+                root.setClipToOutline(originalRootClipToOutline);
+                root.invalidateOutline();
+            }
             return;
         }
         final float tr = topRadius;
@@ -341,16 +337,11 @@ public final class StudioBlurController {
         boolean showTex = palette.textureMode != dev.mygboard.extension.theme.StylePreset.TEXTURE_NONE
                 && ((palette.textureTint >>> 24) > 0);
         if (!showTex) {
-            if (textureHost != null && panelTextureOverlay != null) {
-                try { textureHost.getOverlay().remove(panelTextureOverlay); } catch (Throwable ignored) {}
-            }
-            textureHost = null;
+            clearTextureOverlay();
             return;
         }
         if (textureHost != root || panelTextureOverlay == null) {
-            if (textureHost != null && panelTextureOverlay != null) {
-                try { textureHost.getOverlay().remove(panelTextureOverlay); } catch (Throwable ignored) {}
-            }
+            clearTextureOverlay();
             textureHost = root;
             panelTextureOverlay = new StudioPanelTextureDrawable();
             textureBounds.set(0, 0, width, height);
@@ -453,6 +444,14 @@ public final class StudioBlurController {
 
     private void makeWindowNavBarTransparent(Window window) {
         try {
+            if (navWindow != window) {
+                restoreNavigationBar();
+                originalNavColor = window.getNavigationBarColor();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    originalNavContrast = window.isNavigationBarContrastEnforced();
+                }
+                navWindow = window;
+            }
             if (window.getNavigationBarColor() != Color.TRANSPARENT) {
                 window.setNavigationBarColor(Color.TRANSPARENT);
             }
@@ -481,16 +480,20 @@ public final class StudioBlurController {
 
     public void clearAll() {
         clearPanelContourOverlay();
+        clearTextureOverlay();
         clearNavigationStrip();
         restoreRootBackgroundIfOwned();
         coexistingWithExternalBlur = false;
     }
 
-    private void clearPanelContourOverlay() {
+    private void clearTextureOverlay() {
         if (textureHost != null && panelTextureOverlay != null) {
             try { textureHost.getOverlay().remove(panelTextureOverlay); } catch (Throwable ignored) {}
             textureHost = null;
         }
+    }
+
+    private void clearPanelContourOverlay() {
         if (contourHost != null && panelContourOverlay != null) {
             try {
                 contourHost.getOverlay().remove(panelContourOverlay);
@@ -528,7 +531,20 @@ public final class StudioBlurController {
         navTintDrawable = null;
         navBlurRadius = -1;
         navBounds.setEmpty();
-        navStripJoined = false;
+        restoreNavigationBar();
+    }
+
+    private void restoreNavigationBar() {
+        if (navWindow == null) return;
+        try {
+            navWindow.setNavigationBarColor(originalNavColor);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                navWindow.setNavigationBarContrastEnforced(originalNavContrast);
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            navWindow = null;
+        }
     }
 
     private void restoreRootBackgroundIfOwned() {

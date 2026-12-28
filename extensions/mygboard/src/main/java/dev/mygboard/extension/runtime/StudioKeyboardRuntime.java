@@ -3,6 +3,8 @@ package dev.mygboard.extension.runtime;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.text.method.TransformationMethod;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.Typeface;
@@ -34,9 +36,9 @@ import dev.mygboard.extension.drawable.CouiActionKeyDrawable;
 import dev.mygboard.extension.drawable.CouiGlassKeyDrawable;
 import dev.mygboard.extension.drawable.CouiVectorIcons;
 import dev.mygboard.extension.motion.DampedSpringEngine;
-import dev.mygboard.extension.shader.CouiContourShaderEngine;
 import dev.mygboard.extension.theme.StudioPalette;
 import dev.mygboard.extension.theme.StudioPrefs;
+import dev.mygboard.extension.theme.StylePreset;
 import dev.mygboard.extension.theme.StudioTypefaceLoader;
 
 /**
@@ -66,191 +68,22 @@ public final class StudioKeyboardRuntime {
     private static final int KIND_EXPRESSION_TAB = 4096;
 
     private static final WeakHashMap<View, SessionState> SESSIONS = new WeakHashMap<>();
-    private static final WeakHashMap<View, ViewTreeObserver.OnGlobalLayoutListener> PANEL_HOOKS = new WeakHashMap<>();
     private static WeakReference<SessionState> activeSessionRef;
     private static WeakReference<View> activeInputViewRef;
 
     private StudioKeyboardRuntime() {
     }
 
+    // Panels in the input tree use the same discovery, styling and restoration as keyboard keys.
     public static void onAccessPointsPanelAttached(View panelView) {
-        try {
-            if (panelView == null) return;
-            ensurePanelLayoutHook(panelView);
-            styleAccessPointsPanel(panelView);
-            panelView.post(() -> styleAccessPointsPanel(panelView));
-        } catch (Throwable ignored) {
-        }
+        SessionState state = activeSessionRef != null ? activeSessionRef.get() : null;
+        if (state == null || panelView == null) return;
+        state.structureDirty = true;
+        if (state.observedInputView != null) state.observedInputView.postInvalidateOnAnimation();
     }
 
     public static void onAccessPointsPanelVisibilityChanged(View panelView, int visibility) {
-        try {
-            if (panelView == null || visibility != View.VISIBLE) return;
-            ensurePanelLayoutHook(panelView);
-            styleAccessPointsPanel(panelView);
-            panelView.post(() -> styleAccessPointsPanel(panelView));
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static void ensurePanelLayoutHook(View panelView) {
-        if (PANEL_HOOKS.containsKey(panelView)) return;
-        try {
-            ViewTreeObserver vto = panelView.getViewTreeObserver();
-            if (vto == null || !vto.isAlive()) return;
-            ViewTreeObserver.OnGlobalLayoutListener listener = () -> {
-                try {
-                    if (panelView.isAttachedToWindow() && panelView.getVisibility() == View.VISIBLE) {
-                        styleAccessPointsPanel(panelView);
-                    }
-                } catch (Throwable ignored) {
-                }
-            };
-            vto.addOnGlobalLayoutListener(listener);
-            PANEL_HOOKS.put(panelView, listener);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /**
-     * Themes Gboard's toolbox overflow menu (AccessPointsPanelV2) in matching frosted glass pills.
-     */
-    private static void styleAccessPointsPanel(View panelView) {
-        try {
-            if (panelView == null || !panelView.isAttachedToWindow()) return;
-            Context context = panelView.getContext();
-            if (!StudioPrefs.isUserUnlocked(context)) return;
-            StudioPrefs.Config cfg = StudioPrefs.snapshot(context);
-            if (!cfg.enabled) return;
-
-            StudioPalette palette = StudioPalette.resolve(context, cfg);
-            float density = context.getResources().getDisplayMetrics().density;
-            boolean keyContour = cfg.effectiveKeyContour(context, palette.dark);
-            float lineAlpha = keyContour ? palette.keyContourLineAlpha * 0.95f : 0f;
-            float glowAlpha = keyContour ? palette.keyInnerGlowAlpha * 0.90f : 0f;
-            Typeface tf = cfg.oppoFontEnabled ? StudioTypefaceLoader.getTypeface(palette.fontFamily, palette.boldLabels) : null;
-
-            // Make panel & immediate opaque wrapper transparent so the blurred keyboard glass shows through.
-            panelView.setBackgroundColor(Color.TRANSPARENT);
-            if (panelView.getParent() instanceof View parentView
-                    && !(parentView.getTag() instanceof String s && s.contains(".keyboard-base-area"))) {
-                Drawable pbg = parentView.getBackground();
-                if (pbg != null && !(pbg instanceof ColorDrawable cd && cd.getColor() == Color.TRANSPARENT)) {
-                    parentView.setBackgroundColor(Color.TRANSPARENT);
-                }
-            }
-
-            if (panelView instanceof ViewGroup vg) {
-                stylePanelTreeRecursive(vg, palette, cfg, tf, density, lineAlpha, glowAlpha);
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static void stylePanelTreeRecursive(
-            ViewGroup group,
-            StudioPalette palette,
-            StudioPrefs.Config cfg,
-            Typeface tf,
-            float density,
-            float lineAlpha,
-            float glowAlpha) {
-        for (int i = 0, c = group.getChildCount(); i < c; i++) {
-            View child = group.getChildAt(i);
-            if (child.getVisibility() != View.VISIBLE) continue;
-            String cls = child.getClass().getName();
-            if (cls.endsWith(".SoftKeyView") || cls.endsWith(".AccessPointsBarItemSoftKeyView")) {
-                if (child.getWidth() > 0 && child.getHeight() > 0) {
-                    clearPanelPillChildrenBg(child);
-                    child.setBackgroundTintList(null);
-                    Drawable cur = child.getBackground();
-                    CouiGlassKeyDrawable glass;
-                    if (cur instanceof CouiGlassKeyDrawable existing) {
-                        glass = existing;
-                    } else {
-                        Rect inset = new Rect();
-                        int pad = Math.round(3f * density);
-                        inset.set(pad, pad, pad, pad);
-                        Rect origPad = new Rect();
-                        boolean hasPad = cur != null && cur.getPadding(origPad);
-                        glass = new CouiGlassKeyDrawable(
-                                cur, CouiGlassKeyDrawable.ROLE_CHIP, density, inset, origPad, hasPad);
-                        child.setBackground(glass);
-                    }
-                    glass.updateStyle(
-                            palette.chipFill,
-                            palette.modifierActivatedFill,
-                            999f,
-                            lineAlpha,
-                            glowAlpha,
-                            palette.dark,
-                            palette.keyShadowColor,
-                            false,
-                            palette.configVersion);
-                    stylePanelTextAndIcons(child, palette, cfg, tf);
-                }
-                continue;
-            }
-            if (child.getBackground() != null
-                    && !(child.getBackground() instanceof ColorDrawable cd && cd.getColor() == Color.TRANSPARENT)) {
-                child.setBackgroundColor(Color.TRANSPARENT);
-            }
-            if (child instanceof ViewGroup sub) {
-                stylePanelTreeRecursive(sub, palette, cfg, tf, density, lineAlpha, glowAlpha);
-            }
-        }
-    }
-
-    private static void clearPanelPillChildrenBg(View root) {
-        if (!(root instanceof ViewGroup vg)) return;
-        for (int i = 0, c = vg.getChildCount(); i < c; i++) {
-            View ch = vg.getChildAt(i);
-            if (ch.getBackground() != null) {
-                ch.setBackgroundColor(Color.TRANSPARENT);
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && ch.getForeground() != null) {
-                ch.setForeground(null);
-            }
-            if (ch instanceof ViewGroup sub) {
-                clearPanelPillChildrenBg(sub);
-            }
-        }
-    }
-
-    private static void stylePanelTextAndIcons(
-            View view,
-            StudioPalette palette,
-            StudioPrefs.Config cfg,
-            Typeface tf) {
-        if (view instanceof TextView tv) {
-            if (tf != null && tv.getTypeface() != tf) {
-                tv.setTypeface(tf);
-            }
-            if (cfg.themeMode != StudioPrefs.THEME_AUTO) {
-                tv.setTextColor(palette.primaryText);
-            }
-        } else if (view instanceof ImageView img) {
-            if (cfg.writingToolsGradientEnabled && isWritingToolsIcon(img)) {
-                float density = img.getResources().getDisplayMetrics().density;
-                Drawable cur = img.getDrawable();
-                if (!(cur instanceof CouiVectorIcons.CouiIconDrawable existing
-                        && existing.getIconType() == CouiVectorIcons.ICON_WRITING_TOOLS_GRADIENT)) {
-                    img.clearColorFilter();
-                    img.setImageTintList(null);
-                    img.setImageDrawable(CouiVectorIcons.create(
-                            CouiVectorIcons.ICON_WRITING_TOOLS_GRADIENT, density, palette.primaryText, 23f));
-                }
-                return;
-            }
-            if (cfg.themeMode != StudioPrefs.THEME_AUTO) {
-                img.setImageTintList(ColorStateList.valueOf(palette.primaryText));
-                img.setColorFilter(palette.primaryText, PorterDuff.Mode.SRC_IN);
-            }
-        } else if (view instanceof ViewGroup vg) {
-            for (int i = 0, c = vg.getChildCount(); i < c; i++) {
-                stylePanelTextAndIcons(vg.getChildAt(i), palette, cfg, tf);
-            }
-        }
+        onAccessPointsPanelAttached(panelView);
     }
 
     public static void onInputViewAttached(View inputView) {
@@ -307,9 +140,6 @@ public final class StudioKeyboardRuntime {
         }
     }
 
-    private static final java.util.concurrent.atomic.AtomicBoolean LIVE_REFRESH_PENDING =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
-
     /**
      * Immediately re-applies the latest StudioPrefs to the currently open keyboard
      * while the user edits presets, sliders, or toggles inside My Gboard Studio.
@@ -318,23 +148,9 @@ public final class StudioKeyboardRuntime {
         try {
             View inputView = activeInputViewRef != null ? activeInputViewRef.get() : null;
             if (inputView == null || !inputView.isAttachedToWindow()) return;
-            if (!LIVE_REFRESH_PENDING.compareAndSet(false, true)) return;
-            inputView.post(() -> {
-                LIVE_REFRESH_PENDING.set(false);
-                try {
-                    if (!inputView.isAttachedToWindow()) return;
-                    SessionState state = SESSIONS.get(inputView);
-                    if (state == null || state.hiding) return;
-                    CouiContourShaderEngine.clearCache();
-                    state.structureDirty = true;
-                    state.appliedConfigVersion = -1;
-                    applyIfReady(inputView, state);
-                    inputView.invalidate();
-                } catch (Throwable ignored) {
-                }
-            });
-        } catch (Throwable ignored) {
-            LIVE_REFRESH_PENDING.set(false);
+            // Pre-draw runs once per frame, even if several slider samples arrive together.
+            inputView.postInvalidateOnAnimation();
+        } catch (RuntimeException ignored) {
         }
     }
 
@@ -442,27 +258,22 @@ public final class StudioKeyboardRuntime {
             return;
         }
 
-        StudioPalette palette = StudioPalette.resolve(context, cfg);
+        boolean dark = StudioPalette.resolveDarkMode(context, cfg);
+        StudioPalette palette = state.palette;
+        if (palette == null || state.appliedConfigVersion != cfg.version || palette.dark != dark
+                || palette.tier != cfg.effectiveTier(context) || state.structureDirty) {
+            palette = StudioPalette.resolve(context, cfg, dark);
+        }
 
         // Fast steady-state check: skip work on idle typing frames.
         View cachedRoot = state.keyboardRoot != null ? state.keyboardRoot.get() : null;
-        boolean forceTextColors = cfg.themeMode != StudioPrefs.THEME_AUTO;
-        boolean canaryStale = false;
-        if (forceTextColors) {
-            TextView canary = state.tintCanary != null ? state.tintCanary.get() : null;
-            if (canary == null || !canary.isAttachedToWindow()
-                    || canary.getCurrentTextColor() != palette.primaryText) {
-                canaryStale = true;
-            }
-            if (!canaryStale) {
-                ImageView iconCanary = state.iconTintCanary != null ? state.iconTintCanary.get() : null;
-                if (iconCanary != null && iconCanary.isAttachedToWindow()
-                        && !(iconCanary.getDrawable() instanceof CouiVectorIcons.CouiIconDrawable)
-                        && iconCanary.getColorFilter() == null) {
-                    canaryStale = true;
-                }
-            }
-        }
+        TextView canary = state.tintCanary != null ? state.tintCanary.get() : null;
+        ImageView iconCanary = state.iconTintCanary != null ? state.iconTintCanary.get() : null;
+        boolean canaryStale = (canary != null && canary.isAttachedToWindow()
+                && canary.getCurrentTextColor() != palette.primaryText)
+                || (iconCanary != null && iconCanary.isAttachedToWindow()
+                && !(iconCanary.getDrawable() instanceof CouiVectorIcons.CouiIconDrawable)
+                && iconCanary.getColorFilter() == null);
         if (!canaryStale && cfg.oppoIconsEnabled) {
             ImageView micCanary = state.micIconCanary != null ? state.micIconCanary.get() : null;
             if (micCanary != null && micCanary.isAttachedToWindow()
@@ -510,12 +321,7 @@ public final class StudioKeyboardRuntime {
                 && cachedRoot != null
                 && cachedRoot.isAttachedToWindow()
                 && cachedRoot.getVisibility() == View.VISIBLE
-                && state.appliedConfigVersion == cfg.version
-                && state.appliedDark == palette.dark
-                && state.appliedAccent == palette.enterAccent
-                && state.appliedEnterMode == cfg.enterAccentMode
-                && state.appliedSidePaddingDp == cfg.sidePaddingDp
-                && state.appliedFontScalePct == cfg.fontScalePct
+                && state.palette == palette
                 && state.appliedRootW == cachedRoot.getWidth()
                 && state.appliedRootH == cachedRoot.getHeight()) {
             return;
@@ -528,8 +334,9 @@ public final class StudioKeyboardRuntime {
         boolean isDocked = DOCKED_ROOT_TAG.equals(root.getTag());
         float density = context.getResources().getDisplayMetrics().density;
 
-        if (state.appliedDark != palette.dark || state.appliedConfigVersion != cfg.version) {
-            CouiContourShaderEngine.clearCache();
+        if (state.appliedConfigVersion != cfg.version
+                || (state.palette != null && state.palette.tier != palette.tier)) {
+            DampedSpringEngine.get().resetAll();
         }
 
         // 1. Apply backdrop blur, rounded top panel outline, seamless nav bar & top contour rim
@@ -544,11 +351,7 @@ public final class StudioKeyboardRuntime {
 
         state.keyboardRoot = new WeakReference<>(root);
         state.appliedConfigVersion = cfg.version;
-        state.appliedDark = palette.dark;
-        state.appliedAccent = palette.enterAccent;
-        state.appliedEnterMode = cfg.enterAccentMode;
-        state.appliedSidePaddingDp = cfg.sidePaddingDp;
-        state.appliedFontScalePct = cfg.fontScalePct;
+        state.palette = palette;
         state.appliedRootW = root.getWidth();
         state.appliedRootH = root.getHeight();
         state.wasApplied = true;
@@ -693,12 +496,6 @@ public final class StudioKeyboardRuntime {
                         && (view.getWidth() < 32 || view.getHeight() < 32)) {
                     return;
                 }
-                boolean isNonActionKey = (kind & (KIND_LETTER_KEY | KIND_MODIFIER_KEY | KIND_SPACE_KEY
-                        | KIND_CIRCLE_PILL | KIND_CHIP
-                        | KIND_SELECTABLE_CIRCLE | KIND_EXPRESSION_TAB)) != 0;
-                if (isNonActionKey && isSoftKeyWrapper(view) && view.getBackground() == null) {
-                    return;
-                }
                 state.targets.add(new TaggedTarget(view, tag, kind));
             }
         }
@@ -774,7 +571,7 @@ public final class StudioKeyboardRuntime {
 
         // Action / Enter key background or keytop
         if (hasToken(tag, ".for-action-key") || hasToken(tag, ".for-action-key-holder")) {
-            if (tag.contains(".icon.") || tag.startsWith(".icon")) {
+            if (tag.startsWith(".icon") || tag.startsWith(".label") || tag.contains(".icon.") || tag.contains(".label.")) {
                 return KIND_ACTION_FG;
             }
             return KIND_ACTION_KEY;
@@ -911,17 +708,13 @@ public final class StudioKeyboardRuntime {
             StudioPalette palette,
             float density) {
         float keyRadiusPx = cfg.resolvedKeyCornerDp(palette.dark) * density;
-        boolean keyContour = cfg.effectiveKeyContour(root.getContext(), palette.dark);
+        boolean keyContour = cfg.keyContour && palette.rimGlow;
         float keyLine = keyContour ? palette.keyContourLineAlpha : 0f;
         float keyGlow = keyContour ? palette.keyInnerGlowAlpha : 0f;
         float circleLine = keyContour ? palette.circleContourLineAlpha : 0f;
         float circleGlow = keyContour ? palette.circleInnerGlowAlpha : 0f;
         float actionLine = keyContour ? palette.actionContourLineAlpha : 0f;
 
-        boolean forceTextColors = cfg.themeMode != StudioPrefs.THEME_AUTO;
-        if (!forceTextColors) {
-            restoreTintedViews(state);
-        }
         if (!cfg.oppoIconsEnabled) {
             restoreCustomIcons(state);
         }
@@ -1003,7 +796,7 @@ public final class StudioKeyboardRuntime {
                         makeInnerSurfaceTransparent(v, state);
                     }
                     if (t.tag.contains(".keyboard-header-area")) {
-                        styleHeaderDescendants(v, forceTextColors, cfg.oppoIconsEnabled,
+                        styleHeaderDescendants(v, cfg.oppoIconsEnabled,
                                 cfg.writingToolsGradientEnabled, lettersUppercase,
                                 keyTypeface, iconColor, palette.secondaryText, density, state);
                     }
@@ -1013,7 +806,7 @@ public final class StudioKeyboardRuntime {
                     applyGlassKey(v, CouiGlassKeyDrawable.ROLE_LETTER,
                             palette.letterKeyFill, palette.modifierActivatedFill,
                             keyRadiusPx, keyLine, keyGlow, false, palette, density, state);
-                    styleKeyContent(v, false, forceTextColors, lettersUppercase, cfg, keyTypeface,
+                    styleKeyContent(v, false, lettersUppercase, cfg, keyTypeface,
                             palette.primaryText, palette.secondaryText, density, state);
                     break;
 
@@ -1021,7 +814,7 @@ public final class StudioKeyboardRuntime {
                     applyGlassKey(v, CouiGlassKeyDrawable.ROLE_MODIFIER,
                             palette.modifierKeyFill, palette.modifierActivatedFill,
                             keyRadiusPx, keyLine * 0.90f, keyGlow * 0.85f, false, palette, density, state);
-                    styleKeyContent(v, false, forceTextColors, lettersUppercase, cfg, keyTypeface,
+                    styleKeyContent(v, false, lettersUppercase, cfg, keyTypeface,
                             palette.primaryText, palette.secondaryText, density, state);
                     break;
 
@@ -1029,7 +822,7 @@ public final class StudioKeyboardRuntime {
                     applyGlassKey(v, CouiGlassKeyDrawable.ROLE_SPACE,
                             palette.spaceKeyFill, palette.modifierActivatedFill,
                             keyRadiusPx, keyLine, keyGlow, cfg.spacebarWaveformEnabled, palette, density, state);
-                    styleKeyContent(v, true, forceTextColors, lettersUppercase, cfg, keyTypeface,
+                    styleKeyContent(v, true, lettersUppercase, cfg, keyTypeface,
                             palette.secondaryText, palette.secondaryText, density, state);
                     break;
 
@@ -1055,13 +848,8 @@ public final class StudioKeyboardRuntime {
                     applyGlassKey(pillTarget, CouiGlassKeyDrawable.ROLE_CIRCLE_PILL,
                             palette.circlePillFill, palette.modifierActivatedFill,
                             999f, circleLine, circleGlow, false, palette, density, state);
-                    if (forceTextColors) {
-                        styleKeyContent(pillTarget, false, true, lettersUppercase, cfg, keyTypeface,
-                                palette.primaryText, palette.secondaryText, density, state);
-                    } else if (cfg.oppoIconsEnabled || cfg.writingToolsGradientEnabled) {
-                        applyOppoIconsInScope(pillTarget, iconColor, cfg.oppoIconsEnabled,
-                                cfg.writingToolsGradientEnabled, lettersUppercase, density, state);
-                    }
+                    styleKeyContent(pillTarget, false, lettersUppercase, cfg, keyTypeface,
+                            palette.primaryText, palette.secondaryText, density, state);
                     break;
                 }
 
@@ -1088,7 +876,7 @@ public final class StudioKeyboardRuntime {
                     if (isSuggestionChip) {
                         ensureSuggestionChipPadding(v, density, state);
                     }
-                    styleKeyContent(v, false, isClipboard, isSuggestionChip, forceTextColors,
+                    styleKeyContent(v, false, isClipboard, isSuggestionChip,
                             lettersUppercase, cfg, keyTypeface, palette.primaryText,
                             palette.secondaryText, density, state);
                     break;
@@ -1112,9 +900,7 @@ public final class StudioKeyboardRuntime {
                             || (pillTarget.getParent() instanceof View p && (p.isSelected() || p.isActivated()));
                     if (pillTarget.getBackground() instanceof CouiGlassKeyDrawable glass) {
                         glass.setState(pillTarget.getDrawableState());
-                        if (active) {
-                            glass.setForceActivated(true);
-                        }
+                        glass.setForceActivated(active);
                     }
                     tintSelectableTabContent(pillTarget, palette.primaryText, palette.secondaryText, state);
                     break;
@@ -1138,7 +924,7 @@ public final class StudioKeyboardRuntime {
                     applyGlassKey(v, CouiGlassKeyDrawable.ROLE_CHIP,
                             palette.chipFill, palette.modifierActivatedFill,
                             999f, keyLine * 0.95f, keyGlow * 0.90f, false, palette, density, state);
-                    styleKeyContent(v, false, forceTextColors, lettersUppercase, cfg, keyTypeface,
+                    styleKeyContent(v, false, lettersUppercase, cfg, keyTypeface,
                             palette.primaryText, palette.secondaryText, density, state);
                     break;
 
@@ -1169,6 +955,13 @@ public final class StudioKeyboardRuntime {
         }
     }
 
+    private static void allowOverflow(ViewGroup group, SessionState state) {
+        state.originalClipping.putIfAbsent(group,
+                (group.getClipChildren() ? 1 : 0) | (group.getClipToPadding() ? 2 : 0));
+        group.setClipChildren(false);
+        group.setClipToPadding(false);
+    }
+
     private static void applyHeaderPadding(View header, int sidePaddingDp, float density, SessionState state) {
         if (!state.originalPaddings.containsKey(header)) {
             state.originalPaddings.put(header, new Rect(
@@ -1189,8 +982,7 @@ public final class StudioKeyboardRuntime {
             header.setPadding(padH, padTop, padR, padBot);
         }
         if (header instanceof ViewGroup vg) {
-            vg.setClipToPadding(false);
-            vg.setClipChildren(false);
+            allowOverflow(vg, state);
         }
     }
 
@@ -1211,8 +1003,7 @@ public final class StudioKeyboardRuntime {
             chipView.requestLayout();
         }
         if (chipView instanceof ViewGroup vg) {
-            vg.setClipToPadding(false);
-            vg.setClipChildren(false);
+            allowOverflow(vg, state);
         }
     }
 
@@ -1245,12 +1036,13 @@ public final class StudioKeyboardRuntime {
             boolean rightAlign,
             float density,
             SessionState state) {
-        bar.setClipChildren(false);
-        bar.setClipToPadding(false);
+        allowOverflow(bar, state);
 
         if (!rightAlign) {
-            removeBarLayoutListener(state);
-            bar.requestLayout();
+            if (state.observedBar != null) {
+                removeBarLayoutListener(state);
+                bar.requestLayout();
+            }
             return;
         }
 
@@ -1370,7 +1162,7 @@ public final class StudioKeyboardRuntime {
             } else if (!state.replacedBackgrounds.containsKey(v)) {
                 state.replacedBackgrounds.put(v, bg);
             }
-            v.setBackgroundColor(Color.TRANSPARENT);
+            v.setBackground(new ColorDrawable(Color.TRANSPARENT));
         }
         clearRedundantForeground(v, state);
     }
@@ -1432,7 +1224,7 @@ public final class StudioKeyboardRuntime {
         if (!state.replacedBackgrounds.containsKey(v)) {
             state.replacedBackgrounds.put(v, bg);
         }
-        v.setBackgroundColor(Color.TRANSPARENT);
+        v.setBackground(new ColorDrawable(Color.TRANSPARENT));
     }
 
     private static void clearRedundantForeground(View v, SessionState state) {
@@ -1452,7 +1244,7 @@ public final class StudioKeyboardRuntime {
         if (!state.originalSurfaceBackgrounds.containsKey(v)) {
             state.originalSurfaceBackgrounds.put(v, bg);
         }
-        v.setBackgroundColor(Color.TRANSPARENT);
+        v.setBackground(new ColorDrawable(Color.TRANSPARENT));
     }
 
     private static void applyGlassKey(
@@ -1475,7 +1267,7 @@ public final class StudioKeyboardRuntime {
                 || role == CouiGlassKeyDrawable.ROLE_MODIFIER
                 || role == CouiGlassKeyDrawable.ROLE_SPACE
                 || role == CouiGlassKeyDrawable.ROLE_CIRCLE_PILL);
-        if (current == null && !isPrimaryKey) {
+        if (current == null && !isPrimaryKey && !isSoftKeyWrapper(view)) {
             return;
         }
 
@@ -1595,135 +1387,60 @@ public final class StudioKeyboardRuntime {
             Typeface keyTypeface,
             float density,
             SessionState state) {
-        boolean matchNormalKeys = (cfg.enterAccentMode == StudioPrefs.ACCENT_MATCH_KEYS || palette.enterStyle == dev.mygboard.extension.theme.StylePreset.ENTER_MATCH);
         clearRedundantForeground(view, state);
         clearBackgroundTint(view, state);
 
-        if (matchNormalKeys) {
-            // Render Enter/Search in normal key glass while preserving its native inset bounds.
-            if (view instanceof ImageView img && img.getDrawable() != null) {
-                Drawable currentImg = img.getDrawable();
-                CouiGlassKeyDrawable glass;
-                if (currentImg instanceof CouiGlassKeyDrawable existing) {
-                    glass = existing;
-                } else {
-                    Drawable orig = (currentImg instanceof CouiActionKeyDrawable act)
-                            ? act.getOriginal() : currentImg;
-                    Rect visualInset = extractVisualInset(orig, CouiGlassKeyDrawable.ROLE_LETTER, density);
-                    Rect pad = new Rect();
-                    boolean hasPad = orig != null && orig.getPadding(pad);
-                    glass = new CouiGlassKeyDrawable(
-                            orig, CouiGlassKeyDrawable.ROLE_LETTER, density, visualInset, pad, hasPad);
-                    if (!state.replacedImageDrawables.containsKey(img)) {
-                        state.replacedImageDrawables.put(img, orig);
-                    }
-                    img.setImageDrawable(glass);
-                    img.setScaleType(ImageView.ScaleType.FIT_XY);
-                }
-                glass.updateStyle(
-                        palette.letterKeyFill,
-                        palette.modifierActivatedFill,
-                        radiusPx,
-                        keyLineAlpha,
-                        keyGlowAlpha,
-                        palette.dark,
-                        palette.keyShadowColor,
-                        false,
-                        palette.configVersion);
-            } else {
-                Drawable currentBg = view.getBackground();
-                if (currentBg == null) return;
-                CouiGlassKeyDrawable glass;
-                if (currentBg instanceof CouiGlassKeyDrawable existing) {
-                    glass = existing;
-                } else {
-                    Drawable orig = (currentBg instanceof CouiActionKeyDrawable act)
-                            ? act.getOriginal() : currentBg;
-                    Rect visualInset = extractVisualInset(orig, CouiGlassKeyDrawable.ROLE_LETTER, density);
-                    Rect pad = new Rect();
-                    boolean hasPad = orig != null && orig.getPadding(pad);
-                    glass = new CouiGlassKeyDrawable(
-                            orig, CouiGlassKeyDrawable.ROLE_LETTER, density, visualInset, pad, hasPad);
-                    if (!state.replacedBackgrounds.containsKey(view)) {
-                        state.replacedBackgrounds.put(view, orig);
-                    }
-                    view.setBackground(glass);
-                }
-                glass.updateStyle(
-                        palette.letterKeyFill,
-                        palette.modifierActivatedFill,
-                        radiusPx,
-                        keyLineAlpha,
-                        keyGlowAlpha,
-                        palette.dark,
-                        palette.keyShadowColor,
-                        false,
-                        palette.configVersion);
+        // Gboard uses both an ImageView source and a View background for action surfaces.
+        ImageView image = view instanceof ImageView img && img.getDrawable() != null ? img : null;
+        Drawable current = image == null ? view.getBackground() : image.getDrawable();
+        boolean match = palette.enterStyle == StylePreset.ENTER_MATCH;
+        boolean replace = match ? !(current instanceof CouiGlassKeyDrawable)
+                : !(current instanceof CouiActionKeyDrawable);
+        if (replace) {
+            Drawable original = current;
+            if (current instanceof CouiActionKeyDrawable action) original = action.getOriginal();
+            if (current instanceof CouiGlassKeyDrawable glass) original = glass.getOriginal();
+            Rect inset = extractVisualInset(original, CouiGlassKeyDrawable.ROLE_LETTER, density);
+            if (inset.left == 0 && inset.right == 0 && inset.top == 0 && inset.bottom == 0) {
+                normalizeKeyVisualInset(inset, view, CouiGlassKeyDrawable.ROLE_LETTER, density);
             }
-        } else if (view instanceof ImageView img && img.getDrawable() != null) {
-            Drawable currentImg = img.getDrawable();
-            CouiActionKeyDrawable action;
-            if (currentImg instanceof CouiActionKeyDrawable existing) {
-                action = existing;
+            Rect padding = new Rect();
+            boolean padded = original != null && original.getPadding(padding);
+            current = match
+                    ? new CouiGlassKeyDrawable(original, CouiGlassKeyDrawable.ROLE_LETTER,
+                            density, inset, padding, padded)
+                    : new CouiActionKeyDrawable(original, density, inset, padding, padded);
+            if (image != null) {
+                state.replacedImageDrawables.putIfAbsent(image, original);
+                state.originalScaleTypes.putIfAbsent(image, image.getScaleType());
+                image.setImageDrawable(current);
+                image.setScaleType(ImageView.ScaleType.FIT_XY);
+                clearRedundantBackground(image, state);
             } else {
-                Drawable orig = (currentImg instanceof CouiGlassKeyDrawable gl)
-                        ? gl.getOriginal() : currentImg;
-                Rect visualInset = extractVisualInset(orig, CouiGlassKeyDrawable.ROLE_LETTER, density);
-                Rect pad = new Rect();
-                boolean hasPad = orig != null && orig.getPadding(pad);
-                action = new CouiActionKeyDrawable(orig, density, visualInset, pad, hasPad);
-                if (!state.replacedImageDrawables.containsKey(img)) {
-                    state.replacedImageDrawables.put(img, orig);
-                }
-                img.setImageDrawable(action);
-                img.setScaleType(ImageView.ScaleType.FIT_XY);
+                if (!state.replacedBackgrounds.containsKey(view)) state.replacedBackgrounds.put(view, original);
+                view.setBackground(current);
             }
+        }
+        if (current instanceof CouiGlassKeyDrawable glass) {
+            glass.setStudioEffects(palette.borderColor, palette.borderWidthDp * density,
+                    palette.bevelLip, palette.hardShadow);
+            glass.updateStyle(palette.letterKeyFill, palette.modifierActivatedFill, radiusPx,
+                    keyLineAlpha, keyGlowAlpha, palette.dark, palette.keyShadowColor, false, palette.configVersion);
+        } else if (current instanceof CouiActionKeyDrawable action) {
             action.setEnterStyle(palette.enterStyle, palette.borderWidthDp * density, palette.hardShadow);
-            action.updateStyle(
-                    palette.enterAccent,
-                    radiusPx,
-                    actionLineAlpha,
-                    palette.dark,
-                    palette.configVersion);
-            if (view.getBackground() != null && !(view.getBackground() instanceof ColorDrawable)) {
-                state.replacedBackgrounds.putIfAbsent(view, view.getBackground());
-                view.setBackground(null);
-            }
-        } else {
-            Drawable currentBg = view.getBackground();
-            if (currentBg == null) return;
-            CouiActionKeyDrawable action;
-            if (currentBg instanceof CouiActionKeyDrawable existing) {
-                action = existing;
-            } else {
-                Drawable orig = (currentBg instanceof CouiGlassKeyDrawable gl)
-                        ? gl.getOriginal() : currentBg;
-                Rect visualInset = extractVisualInset(orig, CouiGlassKeyDrawable.ROLE_LETTER, density);
-                Rect pad = new Rect();
-                boolean hasPad = orig != null && orig.getPadding(pad);
-                action = new CouiActionKeyDrawable(orig, density, visualInset, pad, hasPad);
-                if (!state.replacedBackgrounds.containsKey(view)) {
-                    state.replacedBackgrounds.put(view, orig);
-                }
-                view.setBackground(action);
-            }
-            action.setEnterStyle(palette.enterStyle, palette.borderWidthDp * density, palette.hardShadow);
-            action.updateStyle(
-                    palette.enterAccent,
-                    radiusPx,
-                    actionLineAlpha,
-                    palette.dark,
-                    palette.configVersion);
+            action.updateStyle(palette.enterAccent, radiusPx, actionLineAlpha, palette.dark, palette.configVersion);
         }
 
-        // Also style foreground icon/label inside the Enter SoftKeyView
-        if (view instanceof ViewGroup vg) {
+        // A text-only action can carry its own label instead of a separate icon.
+        if (view instanceof TextView) {
+            tintActionForeground(view, palette.enterForeground, cfg.oppoIconsEnabled, keyTypeface, density, state);
+        } else if (view instanceof ViewGroup vg) {
             for (int i = 0, c = vg.getChildCount(); i < c; i++) {
                 tintActionForeground(vg.getChildAt(i), palette.enterForeground,
                         cfg.oppoIconsEnabled, keyTypeface, density, state);
             }
         }
-        if (view.getParent() instanceof ViewGroup parent) {
+        if (view.getParent() instanceof ViewGroup parent && isSoftKeyWrapper(parent)) {
             for (int i = 0, c = parent.getChildCount(); i < c; i++) {
                 View sibling = parent.getChildAt(i);
                 if (sibling != view) {
@@ -1742,6 +1459,7 @@ public final class StudioKeyboardRuntime {
             float density,
             SessionState state) {
         if (view instanceof TextView tv) {
+            state.originalTextColors.putIfAbsent(tv, tv.getTextColors());
             tv.setTextColor(fgColor);
             applyKeyTypeface(tv, typeface, state);
         } else if (view instanceof ImageView img) {
@@ -1752,6 +1470,7 @@ public final class StudioKeyboardRuntime {
             if (oppoIconsEnabled && tryApplyActionIcon(img, fgColor, density, state)) {
                 return;
             }
+            rememberTint(img, state);
             img.setImageTintList(ColorStateList.valueOf(fgColor));
             img.setColorFilter(fgColor, PorterDuff.Mode.SRC_IN);
         } else if (view instanceof ViewGroup group) {
@@ -1797,9 +1516,7 @@ public final class StudioKeyboardRuntime {
         if (!state.replacedIconDrawables.containsKey(img)) {
             state.replacedIconDrawables.put(img, cur);
         }
-        if (!state.originalImageTints.containsKey(img)) {
-            state.originalImageTints.put(img, img.getImageTintList());
-        }
+        rememberTint(img, state);
         img.clearColorFilter();
         img.setImageTintList(null);
         img.setImageDrawable(CouiVectorIcons.create(iconType, density, fgColor, sizeDp));
@@ -1883,9 +1600,7 @@ public final class StudioKeyboardRuntime {
 
     private static void applySelectableTintRecursive(View v, ColorStateList csl, SessionState state) {
         if (v instanceof ImageView iv) {
-            if (!state.originalImageTints.containsKey(iv)) {
-                state.originalImageTints.put(iv, iv.getImageTintList());
-            }
+            rememberTint(iv, state);
             iv.setImageTintList(csl);
         } else if (v instanceof TextView tv) {
             if (!state.originalTextColors.containsKey(tv)) {
@@ -1903,7 +1618,6 @@ public final class StudioKeyboardRuntime {
     private static void styleKeyContent(
             View keyBgView,
             boolean isSpaceBar,
-            boolean forceTextColors,
             boolean lettersUppercase,
             StudioPrefs.Config cfg,
             Typeface keyTypeface,
@@ -1911,7 +1625,7 @@ public final class StudioKeyboardRuntime {
             int secondaryColor,
             float density,
             SessionState state) {
-        styleKeyContent(keyBgView, isSpaceBar, false, false, forceTextColors,
+        styleKeyContent(keyBgView, isSpaceBar, false, false,
                 lettersUppercase, cfg, keyTypeface, primaryColor, secondaryColor, density, state);
     }
 
@@ -1920,7 +1634,6 @@ public final class StudioKeyboardRuntime {
             boolean isSpaceBar,
             boolean isClipboard,
             boolean isSuggestionChip,
-            boolean forceTextColors,
             boolean lettersUppercase,
             StudioPrefs.Config cfg,
             Typeface keyTypeface,
@@ -1944,7 +1657,7 @@ public final class StudioKeyboardRuntime {
             }
         }
         styleKeyScopeRecursive(scope, keyBgView, isSpaceBar, isClipboard, isSuggestionChip,
-                forceTextColors, lettersUppercase, cfg, keyTypeface, primaryColor,
+                lettersUppercase, cfg, keyTypeface, primaryColor,
                 secondaryColor, density, state);
     }
 
@@ -1954,7 +1667,6 @@ public final class StudioKeyboardRuntime {
             boolean isSpaceBar,
             boolean isClipboard,
             boolean isSuggestionChip,
-            boolean forceTextColors,
             boolean lettersUppercase,
             StudioPrefs.Config cfg,
             Typeface keyTypeface,
@@ -1969,22 +1681,13 @@ public final class StudioKeyboardRuntime {
 
         if (view instanceof TextView tv) {
             boolean isSubLabel = tag.contains(".label.secondary") || tag.contains("sub_label");
-            if (isSubLabel) {
-                float targetAlpha = cfg.hideSubLabels ? 0f : 1f;
-                if (Math.abs(tv.getAlpha() - targetAlpha) > 0.01f) {
-                    tv.setAlpha(targetAlpha);
-                }
-                state.subLabelViews.put(tv, Boolean.TRUE);
-            } else if (isSpaceBar && cfg.spacebarWaveformEnabled && tag.contains(".label.for-space-key")) {
-                // Hide Gboard's "English" language text when user enables the ColorOS spacebar waveform
-                if (tv.getAlpha() > 0.01f) {
-                    tv.setAlpha(0f);
-                }
-                state.subLabelViews.put(tv, Boolean.TRUE);
-            } else if (isSpaceBar && !cfg.spacebarWaveformEnabled && tag.contains(".label.for-space-key")) {
-                if (tv.getAlpha() < 0.99f) {
-                    tv.setAlpha(1f);
-                }
+            boolean hide = (isSubLabel && cfg.hideSubLabels)
+                    || (isSpaceBar && cfg.spacebarWaveformEnabled && tag.contains(".label.for-space-key"));
+            if (hide) {
+                state.subLabelViews.putIfAbsent(tv, tv.getAlpha());
+                if (tv.getAlpha() != 0f) tv.setAlpha(0f);
+            } else if (state.subLabelViews.containsKey(tv)) {
+                tv.setAlpha(state.subLabelViews.remove(tv));
             }
 
             boolean typefaceChanged = false;
@@ -1994,12 +1697,15 @@ public final class StudioKeyboardRuntime {
             }
             if (!isSubLabel) {
                 applyKeyFontScale(tv, cfg.fontScalePct, state);
-                if (!isSuggestionChip && tv.getText() != null && tv.getText().length() == 1) {
-                    boolean forceUpper = cfg.uppercaseMode == 1
-                            || (cfg.uppercaseMode == StudioPrefs.OVERRIDE_AUTO
-                            && cfg.resolvedUppercaseKeys(StudioPalette.resolveDarkMode(tv.getContext(), cfg)));
-                    tv.setAllCaps(forceUpper);
-                }
+            }
+            boolean uppercase = !isSubLabel && !isSuggestionChip && !isClipboard && !isSpaceBar
+                    && tv.getText().length() == 1 && Character.isLetter(tv.getText().charAt(0))
+                    && cfg.resolvedUppercaseKeys(StudioPalette.resolveDarkMode(tv.getContext(), cfg));
+            if (uppercase && !state.originalTransformations.containsKey(tv)) {
+                state.originalTransformations.put(tv, tv.getTransformationMethod());
+                tv.setAllCaps(true);
+            } else if (!uppercase && state.originalTransformations.containsKey(tv)) {
+                tv.setTransformationMethod(state.originalTransformations.remove(tv));
             }
             if (isSuggestionChip) {
                 // Prevent Undo/chip text from clipping on the right when OPPO Sans replaces stock metrics
@@ -2022,16 +1728,13 @@ public final class StudioKeyboardRuntime {
                     }
                 }
             }
-            if (forceTextColors) {
-                int color = isSubLabel ? secondaryColor : primaryColor;
-                if (!state.originalTextColors.containsKey(tv)) {
-                    state.originalTextColors.put(tv, tv.getTextColors());
-                }
-                tv.setTextColor(color);
-                if (tag.contains(".label.for-function-key")
-                        || (state.tintCanary == null && !isSubLabel && tv.getText() != null && tv.getText().length() > 0)) {
-                    state.tintCanary = new WeakReference<>(tv);
-                }
+            int color = isSubLabel ? secondaryColor : primaryColor;
+            if (!state.originalTextColors.containsKey(tv)) {
+                state.originalTextColors.put(tv, tv.getTextColors());
+            }
+            tv.setTextColor(color);
+            if (state.tintCanary == null && !isSubLabel && !isSpaceBar && !isClipboard && !isSuggestionChip) {
+                state.tintCanary = new WeakReference<>(tv);
             }
         } else if (view instanceof ImageView img) {
             if (isBackgroundOrBorderImageView(img, view == keyBgView, tag, isSpaceBar)) {
@@ -2041,7 +1744,7 @@ public final class StudioKeyboardRuntime {
             // Also restore prior tint if a RecyclerView recycled an icon ImageView into a media preview.
             if (isProtectedMediaOrEmojiImage(img, tag, isClipboard, density)) {
                 if (state.originalImageTints.containsKey(img)) {
-                    img.clearColorFilter();
+                    img.setColorFilter(state.originalFilters.remove(img));
                     img.setImageTintList(state.originalImageTints.remove(img));
                 }
                 return;
@@ -2052,20 +1755,16 @@ public final class StudioKeyboardRuntime {
                     cfg.writingToolsGradientEnabled, lettersUppercase, density, state)) {
                 return;
             }
-            if (forceTextColors) {
-                if (!state.originalImageTints.containsKey(img)) {
-                    state.originalImageTints.put(img, img.getImageTintList());
-                }
-                img.setImageTintList(ColorStateList.valueOf(primaryColor));
-                img.setColorFilter(primaryColor, PorterDuff.Mode.SRC_IN);
-                if (tag.contains(".icon.for-function-key")) {
-                    state.iconTintCanary = new WeakReference<>(img);
-                }
+            rememberTint(img, state);
+            img.setImageTintList(ColorStateList.valueOf(primaryColor));
+            img.setColorFilter(primaryColor, PorterDuff.Mode.SRC_IN);
+            if (tag.contains(".icon.for-function-key")) {
+                state.iconTintCanary = new WeakReference<>(img);
             }
         } else if (view instanceof ViewGroup group) {
             for (int i = 0, c = group.getChildCount(); i < c; i++) {
                 styleKeyScopeRecursive(group.getChildAt(i), keyBgView, isSpaceBar, isClipboard,
-                        isSuggestionChip, forceTextColors, lettersUppercase, cfg, keyTypeface,
+                        isSuggestionChip, lettersUppercase, cfg, keyTypeface,
                         primaryColor, secondaryColor, density, state);
             }
         }
@@ -2300,6 +1999,7 @@ public final class StudioKeyboardRuntime {
             }
             sizeDp = 26.5f; // +8% larger Shift icon
             // Visually center inside the narrower Shift keycap (inset.right has +5.3dp extra gap)
+            state.originalTranslations.putIfAbsent(img, img.getTranslationX());
             img.setTranslationX(-2.65f * density);
             state.shiftIconCanary = new WeakReference<>(img);
         } else if (isNavBackIcon(img)) {
@@ -2314,6 +2014,7 @@ public final class StudioKeyboardRuntime {
                 iconType = CouiVectorIcons.ICON_BACKSPACE;
                 sizeDp = 26.5f; // +4% larger Backspace icon
                 // Visually center inside the narrower Backspace keycap (inset.left has +5.3dp extra gap)
+                state.originalTranslations.putIfAbsent(img, img.getTranslationX());
                 img.setTranslationX(2.65f * density);
             } else {
                 // Fallback identification for bottom-row Emoji key (.keytop.for-bottom-key without .dark)
@@ -2342,9 +2043,7 @@ public final class StudioKeyboardRuntime {
         if (!state.replacedIconDrawables.containsKey(img)) {
             state.replacedIconDrawables.put(img, cur);
         }
-        if (!state.originalImageTints.containsKey(img)) {
-            state.originalImageTints.put(img, img.getImageTintList());
-        }
+        rememberTint(img, state);
         CouiVectorIcons.CouiIconDrawable replacement = CouiVectorIcons.create(iconType, density, iconColor, sizeDp);
         img.clearColorFilter();
         img.setImageTintList(null);
@@ -2440,7 +2139,6 @@ public final class StudioKeyboardRuntime {
 
     private static void styleHeaderDescendants(
             View view,
-            boolean forceTextColors,
             boolean oppoIconsEnabled,
             boolean writingToolsGradient,
             boolean lettersUppercase,
@@ -2457,16 +2155,14 @@ public final class StudioKeyboardRuntime {
             if (keyTypeface != null) {
                 applyKeyTypeface(tv, keyTypeface, state);
             }
-            if (forceTextColors) {
-                if (!state.originalTextColors.containsKey(tv)) {
-                    state.originalTextColors.put(tv, tv.getTextColors());
-                }
-                tv.setTextColor(primaryColor);
+            if (!state.originalTextColors.containsKey(tv)) {
+                state.originalTextColors.put(tv, tv.getTextColors());
             }
+            tv.setTextColor(primaryColor);
         } else if (view instanceof ImageView img) {
             if (isProtectedMediaOrEmojiImage(img, tag, false, density)) {
                 if (state.originalImageTints.containsKey(img)) {
-                    img.clearColorFilter();
+                    img.setColorFilter(state.originalFilters.remove(img));
                     img.setImageTintList(state.originalImageTints.remove(img));
                 }
                 return;
@@ -2476,19 +2172,24 @@ public final class StudioKeyboardRuntime {
                     writingToolsGradient, lettersUppercase, density, state)) {
                 return;
             }
-            if (forceTextColors && !isBackgroundOrBorderImageView(img, false, tag, false)) {
-                if (!state.originalImageTints.containsKey(img)) {
-                    state.originalImageTints.put(img, img.getImageTintList());
-                }
+            if (!isBackgroundOrBorderImageView(img, false, tag, false)) {
+                rememberTint(img, state);
                 img.setImageTintList(ColorStateList.valueOf(primaryColor));
                 img.setColorFilter(primaryColor, PorterDuff.Mode.SRC_IN);
             }
         } else if (view instanceof ViewGroup group) {
             for (int i = 0, c = group.getChildCount(); i < c; i++) {
-                styleHeaderDescendants(group.getChildAt(i), forceTextColors, oppoIconsEnabled,
+                styleHeaderDescendants(group.getChildAt(i), oppoIconsEnabled,
                         writingToolsGradient, lettersUppercase, keyTypeface, primaryColor,
                         secondaryColor, density, state);
             }
+        }
+    }
+
+    private static void rememberTint(ImageView image, SessionState state) {
+        if (!state.originalImageTints.containsKey(image)) {
+            state.originalImageTints.put(image, image.getImageTintList());
+            state.originalFilters.put(image, image.getColorFilter());
         }
     }
 
@@ -2509,13 +2210,14 @@ public final class StudioKeyboardRuntime {
                 try {
                     ImageView img = e.getKey();
                     if (!(img.getDrawable() instanceof CouiVectorIcons.CouiIconDrawable)) {
-                        img.clearColorFilter();
+                        img.setColorFilter(state.originalFilters.get(img));
                         img.setImageTintList(e.getValue());
                     }
                 } catch (Throwable ignored) {
                 }
             }
             state.originalImageTints.clear();
+            state.originalFilters.clear();
         }
     }
 
@@ -2523,12 +2225,13 @@ public final class StudioKeyboardRuntime {
         if (!state.replacedIconDrawables.isEmpty()) {
             for (Map.Entry<ImageView, Drawable> e : state.replacedIconDrawables.entrySet()) {
                 try {
-                    e.getKey().setTranslationX(0f);
                     e.getKey().setImageDrawable(e.getValue());
                 } catch (Throwable ignored) {
                 }
             }
             state.replacedIconDrawables.clear();
+            state.originalTranslations.forEach(ImageView::setTranslationX);
+            state.originalTranslations.clear();
         }
     }
 
@@ -2714,11 +2417,22 @@ public final class StudioKeyboardRuntime {
 
         for (TextView tv : state.subLabelViews.keySet()) {
             try {
-                tv.setAlpha(1f);
+                tv.setAlpha(state.subLabelViews.get(tv));
             } catch (Throwable ignored) {
             }
         }
         state.subLabelViews.clear();
+        state.originalTransformations.forEach(TextView::setTransformationMethod);
+        state.originalTransformations.clear();
+        state.originalScaleTypes.forEach(ImageView::setScaleType);
+        state.originalScaleTypes.clear();
+        state.originalClipping.forEach((group, flags) -> {
+            group.setClipChildren((flags & 1) != 0);
+            group.setClipToPadding((flags & 2) != 0);
+        });
+        state.originalClipping.clear();
+        state.structureDirty = true;
+        state.palette = null;
 
         for (Map.Entry<TextView, Float> e : state.originalTextSizes.entrySet()) {
             try {
@@ -2789,7 +2503,12 @@ public final class StudioKeyboardRuntime {
         final Map<ImageView, ColorStateList> originalImageTints = new IdentityHashMap<>();
         final Map<TextView, Typeface> originalTypefaces = new IdentityHashMap<>();
         final Map<TextView, Float> originalTextSizes = new IdentityHashMap<>();
-        final Map<TextView, Boolean> subLabelViews = new IdentityHashMap<>();
+        final Map<TextView, TransformationMethod> originalTransformations = new IdentityHashMap<>();
+        final Map<ImageView, ImageView.ScaleType> originalScaleTypes = new IdentityHashMap<>();
+        final Map<ImageView, Float> originalTranslations = new IdentityHashMap<>();
+        final Map<ImageView, ColorFilter> originalFilters = new IdentityHashMap<>();
+        final Map<ViewGroup, Integer> originalClipping = new IdentityHashMap<>();
+        final Map<TextView, Float> subLabelViews = new IdentityHashMap<>();
 
         View observedInputView;
         ViewGroup observedBar;
@@ -2817,11 +2536,7 @@ public final class StudioKeyboardRuntime {
         Runnable hideCleanup;
 
         int appliedConfigVersion = -1;
-        boolean appliedDark;
-        int appliedAccent;
-        int appliedEnterMode = -1;
-        int appliedSidePaddingDp = -1;
-        int appliedFontScalePct = -1;
+        StudioPalette palette;
         int appliedRootW = -1;
         int appliedRootH = -1;
     }

@@ -216,7 +216,7 @@ public final class CouiActionKeyDrawable extends Drawable {
             }
 
             if (neighborGlowProgress > 0.004f && neighborRadiusPx > 1f) {
-                ensureClipPath(w, h, cornerRadiusPx);
+                ensureClipPath(w, h, effRadius);
                 float lx = neighborLightX - left;
                 float ly = neighborLightY - top;
                 int rimAlpha = Math.round(neighborGlowProgress * 150f);
@@ -240,7 +240,7 @@ public final class CouiActionKeyDrawable extends Drawable {
 
             float pressIntensity = Math.max(spotlightProgress, isPressed ? 0.55f : 0f);
             if (pressIntensity > 0.005f) {
-                ensureClipPath(w, h, cornerRadiusPx);
+                ensureClipPath(w, h, effRadius);
                 int washAlpha = Math.round(pressIntensity * 48f);
                 pressWashPaint.setColor(Color.argb(washAlpha, 255, 255, 255));
                 canvas.drawPath(clipPath, pressWashPaint);
@@ -288,7 +288,9 @@ public final class CouiActionKeyDrawable extends Drawable {
         int right = b.right - inset.right;
         int bottom = b.bottom - inset.bottom;
         if (right > left && bottom > top) {
-            float r = Math.min(cornerRadiusPx, Math.min(right - left, bottom - top) * 0.5f);
+            float half = Math.min(right - left, bottom - top) * 0.5f;
+            float r = enterStyle == dev.mygboard.extension.theme.StylePreset.ENTER_PILL
+                    ? half : Math.min(cornerRadiusPx, half);
             outline.setRoundRect(left, top, right, bottom, r);
         } else {
             outline.setEmpty();

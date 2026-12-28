@@ -69,12 +69,17 @@ public final class HctColorUtil {
     }
 
     /**
-     * Returns high-contrast foreground color (pure white or deep charcoal) for icons/text on bgArgb.
+     * Returns high-contrast foreground color (white or black) for icons/text on bgArgb.
      */
     public static int contrastForeground(int bgArgb) {
         double lum = relativeLuminance(bgArgb);
-        // Slightly prefer crisp white on vibrant saturated ColorOS accents (e.g. pink/blue/green).
-        return lum > 0.44 ? 0xE6000000 : 0xFFFFFFFF;
+        return (lum + 0.05) / 0.05 >= 1.05 / (lum + 0.05) ? Color.BLACK : Color.WHITE;
+    }
+
+    public static double contrast(int a, int b) {
+        double x = relativeLuminance(a);
+        double y = relativeLuminance(b);
+        return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
     }
 
     public static double relativeLuminance(int argb) {

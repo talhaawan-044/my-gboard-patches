@@ -127,8 +127,10 @@ public final class StudioPalette {
         return mask == Configuration.UI_MODE_NIGHT_YES;
     }
 
-    public static int resolveEnterAccent(Context context, StudioPrefs.Config cfg, StylePreset preset, StylePreset.ModePalette mode, boolean dark) {
-        switch (cfg.enterAccentMode) {
+    public static int accentFor(Context context, StudioPrefs.Config cfg, int source, boolean dark) {
+        StylePreset preset = cfg.activePreset(dark);
+        StylePreset.ModePalette mode = dark ? preset.dark : preset.light;
+        switch (source) {
             case StudioPrefs.ACCENT_BLUE: return dark ? 0xFF60A5FA : 0xFF2563EB;
             case StudioPrefs.ACCENT_RED: return 0xFFD71921;
             case StudioPrefs.ACCENT_EMERALD: return dark ? 0xFF10B981 : 0xFF059669;
@@ -137,7 +139,7 @@ public final class StudioPalette {
             case StudioPrefs.ACCENT_CYAN: return dark ? 0xFF00F5D4 : 0xFF0284C7;
             case StudioPrefs.ACCENT_CUSTOM: return 0xFF000000 | (cfg.enterCustomColor & 0xFFFFFF);
             case StudioPrefs.ACCENT_MATCH_KEYS:
-                return withAlphaRgb(mode.letterRgb, dark ? 0.30f : 0.90f);
+                return withAlphaRgb(mode.letterRgb, cfg.resolvedKeyOpacity(dark) / 100f);
             case StudioPrefs.ACCENT_MONET:
                 return resolveMonetAccent(context, cfg, dark, mode.enterAccent);
             case StudioPrefs.ACCENT_PRESET:
@@ -163,13 +165,16 @@ public final class StudioPalette {
     }
 
     public static StudioPalette resolve(Context context, StudioPrefs.Config cfg) {
-        boolean dark = resolveDarkMode(context, cfg);
+        return resolve(context, cfg, resolveDarkMode(context, cfg));
+    }
+
+    public static StudioPalette resolve(Context context, StudioPrefs.Config cfg, boolean dark) {
         int tier = cfg.effectiveTier(context);
         StylePreset preset = cfg.activePreset(dark);
         StylePreset.ModePalette mode = dark ? preset.dark : preset.light;
 
         float intensity = cfg.contourIntensity / 100f;
-        boolean rim = cfg.effectiveContour(context, dark);
+        boolean rim = tier != StudioPrefs.TIER_SOLID && cfg.resolvedRimGlow(dark);
         boolean bevel = cfg.resolvedBevelLip(dark);
         boolean hardShadow = cfg.resolvedHardShadow(dark);
         boolean bold = cfg.resolvedBoldLabels(dark);
@@ -183,7 +188,7 @@ public final class StudioPalette {
         int keyAlphaPct = cfg.resolvedKeyOpacity(dark);
         float panelAlpha = clamp01(panelAlphaPct / 100f);
         if (tier == StudioPrefs.TIER_SOLID) {
-            panelAlpha = Math.max(panelAlpha, 0.96f);
+            panelAlpha = 1f;
         }
         float keyAlpha = clamp01(keyAlphaPct / 100f);
         float fnAlpha = Math.max(keyAlpha, preset.id.equals(StylePreset.ID_OBSIDIAN) ? 0.85f : (dark ? 0.14f : 0.62f));
@@ -202,19 +207,36 @@ public final class StudioPalette {
         int popupFill = withAlphaRgb(mode.popupRgb, dark ? 0.94f : 0.97f);
         int borderColor = withAlphaRgb(mode.borderRgb, mode.borderAlpha);
 
-        int enterAccent = resolveEnterAccent(context, cfg, preset, mode, dark);
-        if (cfg.enterAccentMode == StudioPrefs.ACCENT_MATCH_KEYS || enterStyle == StylePreset.ENTER_MATCH) {
-            enterAccent = letterKeyFill;
+        int enterAccent = accentFor(context, cfg, cfg.enterAccentMode, dark);
+        float tint = cfg.resolvedSurfaceTint(dark) / 100f;
+        if (tint > 0) {
+            int seed = cfg.enterAccentMode == StudioPrefs.ACCENT_MATCH_KEYS ? mode.enterAccent : enterAccent;
+            panelFill = tone(panelFill, seed, tint);
+            letterKeyFill = tone(letterKeyFill, seed, tint);
+            modifierKeyFill = tone(modifierKeyFill, seed, tint);
+            modifierActivatedFill = tone(modifierActivatedFill, seed, tint);
+            spaceKeyFill = tone(spaceKeyFill, seed, tint);
+            circlePillFill = tone(circlePillFill, seed, tint);
+            chipFill = tone(chipFill, seed, tint);
+            popupFill = tone(popupFill, seed, tint);
+            borderColor = tone(borderColor, seed, tint);
         }
-        int enterFg = (cfg.enterAccentMode == StudioPrefs.ACCENT_MATCH_KEYS || enterStyle == StylePreset.ENTER_MATCH)
-                ? mode.primaryText
-                : (enterStyle == StylePreset.ENTER_OUTLINE ? enterAccent : HctColorUtil.contrastForeground(enterAccent));
-
-        if (cfg.enterAccentMode == StudioPrefs.ACCENT_PRESET && enterStyle != StylePreset.ENTER_MATCH && enterStyle != StylePreset.ENTER_OUTLINE) {
-            double l1 = HctColorUtil.relativeLuminance(mode.enterForeground);
-            double l2 = HctColorUtil.relativeLuminance(enterAccent);
-            double ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-            enterFg = ratio >= 3.0 ? mode.enterForeground : HctColorUtil.contrastForeground(enterAccent);
+        int enterFg;
+        if (cfg.enterAccentMode == StudioPrefs.ACCENT_MATCH_KEYS || enterStyle == StylePreset.ENTER_MATCH) {
+            enterStyle = StylePreset.ENTER_MATCH;
+            enterAccent = letterKeyFill;
+            enterFg = mode.primaryText;
+        } else if (enterStyle == StylePreset.ENTER_OUTLINE) {
+            // The glyph sits on the panel, not on the accent stroke.
+            enterFg = HctColorUtil.contrast(enterAccent, panelFill) >= 4.5 ? enterAccent : mode.primaryText;
+        } else {
+            enterFg = cfg.enterAccentMode == StudioPrefs.ACCENT_PRESET
+                    && HctColorUtil.contrast(mode.enterForeground, enterAccent) >= 4.5
+                    ? mode.enterForeground : HctColorUtil.contrastForeground(enterAccent);
+        }
+        int textureTint = mode.textureTint;
+        if (texture != StylePreset.TEXTURE_NONE && Color.alpha(textureTint) == 0) {
+            textureTint = withAlphaRgb(mode.primaryText, texture == StylePreset.TEXTURE_DOTS ? 0.12f : 0.065f);
         }
 
         float pLine = rim ? (dark ? 0.50f : 0.72f) * intensity : 0f;
@@ -253,7 +275,7 @@ public final class StudioPalette {
                 aLine,
                 mode.shadowColor,
                 texture,
-                mode.textureTint,
+                textureTint,
                 font,
                 rim,
                 bevel,
@@ -262,6 +284,22 @@ public final class StudioPalette {
                 upper,
                 cfg.version
         );
+    }
+
+    // Preserve the preset's light/dark hierarchy while pulling each surface toward the accent hue.
+    private static int tone(int surface, int accent, float amount) {
+        float light = (0.21f * Color.red(surface) + 0.72f * Color.green(surface) + 0.07f * Color.blue(surface)) / 255f;
+        float shade = 0.55f + 0.45f * light;
+        float weight = Math.min(light, 1f - light) * 0.65f + 0.08f;
+        float base = light * 255f * (1f - weight);
+        return Color.argb(Color.alpha(surface),
+                mix(Color.red(surface), base + weight * Color.red(accent) * shade, amount),
+                mix(Color.green(surface), base + weight * Color.green(accent) * shade, amount),
+                mix(Color.blue(surface), base + weight * Color.blue(accent) * shade, amount));
+    }
+
+    private static int mix(int from, float to, float amount) {
+        return Math.round(from + (to - from) * amount);
     }
 
     private static int withAlphaRgb(int rgb, float alpha) {
