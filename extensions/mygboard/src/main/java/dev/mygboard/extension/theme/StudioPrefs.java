@@ -40,6 +40,11 @@ public final class StudioPrefs {
     public static final int POPUP_GLASS = 0;
     public static final int POPUP_STOCK = 1;
 
+    public static final int HAPTIC_STOCK = 0;
+    public static final int HAPTIC_SUBTLE = 1;
+    public static final int HAPTIC_CRISP = 2;
+    public static final int HAPTIC_OPLUS = 3;
+
     public static final int OVERRIDE_AUTO = -1;
 
     public static final String KEY_ENABLED = "enabled";
@@ -76,6 +81,8 @@ public final class StudioPrefs {
     public static final String KEY_POPUP_MODE = "popup_mode";
     public static final String KEY_SEAMLESS_NAV = "seamless_nav_bar";
     public static final String KEY_OPLUS_HAPTICS = "oplus_haptics_enabled";
+    public static final String KEY_HAPTIC_MODE = "haptic_mode";
+    public static final String KEY_SPACEBAR_TEXT = "spacebar_text";
     public static final String KEY_RESPECT_POWER_MODE = "respect_power_mode";
     public static final String KEY_HIDE_SUB_LABELS = "hide_sub_labels";
     public static final String KEY_OPPO_ICONS = "oppo_icons_enabled";
@@ -168,12 +175,18 @@ public final class StudioPrefs {
     }
 
     public static void resetPresetOverrides(Context context) {
+        SharedPreferences sp = get(context);
         Config cfg = snapshot(context);
-        save(get(context).edit().clear()
+        String savedPresets = sp.getString(StudioPresetLibrary.KEY_SAVED_PRESETS, null);
+        SharedPreferences.Editor ed = sp.edit().clear()
                 .putBoolean(KEY_ENABLED, cfg.enabled)
                 .putString(KEY_DARK_PRESET, cfg.darkPresetId)
                 .putString(KEY_LIGHT_PRESET, cfg.lightPresetId)
-                .putInt(KEY_THEME_MODE, cfg.themeMode));
+                .putInt(KEY_THEME_MODE, cfg.themeMode);
+        if (savedPresets != null && !savedPresets.isEmpty()) {
+            ed.putString(StudioPresetLibrary.KEY_SAVED_PRESETS, savedPresets);
+        }
+        save(ed);
     }
 
     public static String exportJson(Context context) {
@@ -226,6 +239,8 @@ public final class StudioPrefs {
         public final int popupMode;
         public final boolean seamlessNavBar;
         public final boolean oplusHapticsEnabled;
+        public final int hapticMode;
+        public final String spacebarText;
         public final boolean respectPowerMode;
         public final boolean hideSubLabels;
         public final boolean oppoIconsEnabled;
@@ -262,7 +277,7 @@ public final class StudioPrefs {
             enterStyle = number(sp, KEY_ENTER_STYLE, OVERRIDE_AUTO, OVERRIDE_AUTO, StylePreset.ENTER_MATCH);
             enterCustomColor = sp == null ? DEFAULT_CUSTOM_ENTER_COLOR : sp.getInt(KEY_ENTER_CUSTOM_COLOR, DEFAULT_CUSTOM_ENTER_COLOR);
             enterMonetBoost = number(sp, KEY_ENTER_MONET_BOOST, 110, 70, 140);
-            fontFamily = number(sp, KEY_FONT_FAMILY, OVERRIDE_AUTO, OVERRIDE_AUTO, StylePreset.FONT_SERIF);
+            fontFamily = number(sp, KEY_FONT_FAMILY, OVERRIDE_AUTO, OVERRIDE_AUTO, StylePreset.FONT_CUSTOM);
             textureMode = number(sp, KEY_TEXTURE_MODE, OVERRIDE_AUTO, OVERRIDE_AUTO, StylePreset.TEXTURE_SCANLINES);
             bevelMode = number(sp, KEY_BEVEL_MODE, OVERRIDE_AUTO, OVERRIDE_AUTO, 1);
             hardShadowMode = number(sp, KEY_HARD_SHADOW_MODE, OVERRIDE_AUTO, OVERRIDE_AUTO, 1);
@@ -276,6 +291,10 @@ public final class StudioPrefs {
             popupMode = number(sp, KEY_POPUP_MODE, POPUP_GLASS, POPUP_GLASS, POPUP_STOCK);
             seamlessNavBar = sp == null || sp.getBoolean(KEY_SEAMLESS_NAV, true);
             oplusHapticsEnabled = sp != null && sp.getBoolean(KEY_OPLUS_HAPTICS, false);
+            int defaultHaptic = oplusHapticsEnabled ? HAPTIC_OPLUS : HAPTIC_STOCK;
+            hapticMode = number(sp, KEY_HAPTIC_MODE, defaultHaptic, HAPTIC_STOCK, HAPTIC_OPLUS);
+            String rawSpace = sp == null ? "" : sp.getString(KEY_SPACEBAR_TEXT, "");
+            spacebarText = rawSpace == null ? "" : (rawSpace.length() > 24 ? rawSpace.substring(0, 24) : rawSpace);
             respectPowerMode = sp == null || sp.getBoolean(KEY_RESPECT_POWER_MODE, true);
             hideSubLabels = sp != null && sp.getBoolean(KEY_HIDE_SUB_LABELS, false);
             oppoIconsEnabled = sp == null || sp.getBoolean(KEY_OPPO_ICONS, true);

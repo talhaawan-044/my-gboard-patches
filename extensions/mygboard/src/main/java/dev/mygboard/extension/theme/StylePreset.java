@@ -20,6 +20,7 @@ public final class StylePreset {
     public static final int FONT_GEOMETRIC = 1;
     public static final int FONT_MONO = 2;
     public static final int FONT_SERIF = 3;
+    public static final int FONT_CUSTOM = 4;
 
     public static final int TEXTURE_NONE = 0;
     public static final int TEXTURE_DOTS = 1;

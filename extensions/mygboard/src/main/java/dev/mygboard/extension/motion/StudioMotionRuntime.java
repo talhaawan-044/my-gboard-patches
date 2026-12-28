@@ -53,8 +53,24 @@ public final class StudioMotionRuntime {
                         keyView, pressed, spring, spotlight, neighborGlow, cfg.springStrength);
             }
 
-            if (pressed && cfg.oplusHapticsEnabled) {
-                OplusHaptics.triggerKeyTap(context);
+            if (pressed) {
+                switch (cfg.hapticMode) {
+                    case StudioPrefs.HAPTIC_SUBTLE:
+                        keyView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                        break;
+                    case StudioPrefs.HAPTIC_CRISP:
+                        keyView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+                        break;
+                    case StudioPrefs.HAPTIC_OPLUS:
+                        OplusHaptics.triggerKeyTap(context);
+                        break;
+                    case StudioPrefs.HAPTIC_STOCK:
+                    default:
+                        if (cfg.oplusHapticsEnabled) {
+                            OplusHaptics.triggerKeyTap(context);
+                        }
+                        break;
+                }
             }
         } catch (Throwable ignored) {
             // Never allow motion hook to fail key input

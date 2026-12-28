@@ -259,4 +259,35 @@ public class StudioTest {
         StudioKeyboardRuntime.onInputViewDetached(root);
         host.pause().stop().destroy();
     }
+
+    @Test public void savedPresetLibraryPersistsAcrossResetAndRoundTrips() {
+        assertTrue(importJson(context, "{\"preset\":\"cyber\",\"hapticMode\":2,\"spacebarText\":\"MY GBOARD\"}"));
+        assertEquals(StudioPrefs.HAPTIC_CRISP, snapshot(context).hapticMode);
+        assertEquals("MY GBOARD", snapshot(context).spacebarText);
+
+        assertTrue(dev.mygboard.extension.theme.StudioPresetLibrary.saveCurrent(context, "Night Cyber"));
+        assertTrue(dev.mygboard.extension.theme.StudioPresetLibrary.saveCurrent(context, "night cyber"));
+        var items = dev.mygboard.extension.theme.StudioPresetLibrary.list(context);
+        assertEquals(1, items.size());
+        assertEquals("night cyber", items.get(0).name);
+
+        resetPresetOverrides(context);
+        assertEquals(StudioPrefs.HAPTIC_STOCK, snapshot(context).hapticMode);
+        assertEquals("", snapshot(context).spacebarText);
+        assertEquals(1, dev.mygboard.extension.theme.StudioPresetLibrary.list(context).size());
+
+        assertTrue(dev.mygboard.extension.theme.StudioPresetLibrary.apply(context, items.get(0)));
+        assertEquals(StudioPrefs.HAPTIC_CRISP, snapshot(context).hapticMode);
+        assertEquals("MY GBOARD", snapshot(context).spacebarText);
+
+        assertTrue(dev.mygboard.extension.theme.StudioPresetLibrary.delete(context, "night cyber"));
+        assertTrue(dev.mygboard.extension.theme.StudioPresetLibrary.list(context).isEmpty());
+    }
+
+    @Test public void customFontFallsBackSafelyWhenMissing() {
+        dev.mygboard.extension.theme.StudioTypefaceLoader.removeCustomFont(context);
+        assertFalse(dev.mygboard.extension.theme.StudioTypefaceLoader.hasCustomFont(context));
+        assertNotNull(dev.mygboard.extension.theme.StudioTypefaceLoader.getTypeface(StylePreset.FONT_CUSTOM, false));
+        assertNotNull(dev.mygboard.extension.theme.StudioTypefaceLoader.getTypeface(StylePreset.FONT_CUSTOM, true));
+    }
 }

@@ -156,6 +156,7 @@ public final class StudioPopupRuntime {
             StudioPalette palette = StudioPalette.resolve(context, cfg);
             float density = context.getResources().getDisplayMetrics().density;
             float radiusPx = Math.max(cfg.resolvedKeyCornerDp(palette.dark), 0f) * density;
+            StudioTypefaceLoader.ensureLoaded(context);
             Typeface tf = cfg.oppoFontEnabled ? StudioTypefaceLoader.getTypeface(palette.fontFamily, palette.boldLabels) : null;
 
             stylePopupTree(popupView, palette, cfg, tf, density, radiusPx);

@@ -4,7 +4,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -30,6 +32,8 @@ import dev.mygboard.extension.runtime.StudioKeyboardRuntime;
 import dev.mygboard.extension.theme.HctColorUtil;
 import dev.mygboard.extension.theme.StudioPalette;
 import dev.mygboard.extension.theme.StudioPrefs;
+import dev.mygboard.extension.theme.StudioPresetLibrary;
+import dev.mygboard.extension.theme.StudioTypefaceLoader;
 import dev.mygboard.extension.theme.StylePreset;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
@@ -38,6 +42,7 @@ import static dev.mygboard.extension.theme.StudioPrefs.*;
 
 /** Only the options pane is replaced while editing. The input connection stays alive. */
 public final class MyGboardSettingsActivity extends Activity {
+    private static final int REQ_PICK_FONT = 4101;
     private static final String[] TABS = {"Presets", "Shape", "Color", "Effects", "Backup"};
     private static final String[] ACCENTS = {"Preset", "Monet", "Blue", "Red", "Green", "Amber", "Violet", "Cyan"};
     private final int[] positions = new int[TABS.length];
@@ -64,6 +69,7 @@ public final class MyGboardSettingsActivity extends Activity {
         super.onCreate(state);
         density = getResources().getDisplayMetrics().density;
         prefs = StudioPrefs.get(this);
+        StudioTypefaceLoader.ensureLoaded(this);
         compact = getResources().getConfiguration().screenHeightDp < 510;
         boolean show = state == null ? !compact : state.getBoolean("ime");
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
@@ -92,6 +98,20 @@ public final class MyGboardSettingsActivity extends Activity {
         state.putBoolean("ime", imeOpen);
         state.putString("undo", undo);
         super.onSaveInstanceState(state);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_FONT && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            boolean ok = StudioTypefaceLoader.importCustomFont(this, data.getData());
+            if (ok) {
+                StudioPrefs.save(prefs.edit().putInt(KEY_FONT_FAMILY, StylePreset.FONT_CUSTOM));
+                refresh();
+                Toast.makeText(this, "Custom font imported", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "Could not load font (.ttf or .otf, max 16 MB)", Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     @Override protected void onResume() {
@@ -357,6 +377,46 @@ public final class MyGboardSettingsActivity extends Activity {
             pair.addView(tile, lp);
         }
         note("Tiles show preset defaults. Shape, color and effect overrides apply to both modes.");
+        section("Saved themes");
+        LinearLayout library = card();
+        action(library, "Save current theme", true, this::promptSaveTheme);
+        java.util.List<StudioPresetLibrary.SavedTheme> saved = StudioPresetLibrary.list(this);
+        if (saved.isEmpty()) {
+            library.addView(text("Save your tuned setup under a custom name to switch back in one tap.", 12, secondary));
+        } else {
+            for (StudioPresetLibrary.SavedTheme item : saved) {
+                LinearLayout entry = row();
+                entry.setPadding(0, dp(6), 0, dp(4));
+                TextView name = bold(item.name, 14, ink);
+                name.setPadding(dp(4), dp(8), dp(8), dp(8));
+                name.setOnClickListener(v -> {
+                    undo = exportJson(this);
+                    if (StudioPresetLibrary.apply(this, item)) {
+                        refresh();
+                        Toast.makeText(this, "Applied " + item.name, Toast.LENGTH_SHORT).show();
+                    }
+                });
+                entry.addView(name, weight());
+                TextView applyBtn = button("Apply", muted, ink);
+                applyBtn.setOnClickListener(v -> {
+                    undo = exportJson(this);
+                    if (StudioPresetLibrary.apply(this, item)) {
+                        refresh();
+                        Toast.makeText(this, "Applied " + item.name, Toast.LENGTH_SHORT).show();
+                    }
+                });
+                entry.addView(applyBtn);
+                TextView delBtn = text("×", 22, secondary);
+                delBtn.setGravity(Gravity.CENTER);
+                delBtn.setContentDescription("Delete " + item.name);
+                delBtn.setOnClickListener(v -> {
+                    StudioPresetLibrary.delete(this, item.name);
+                    render();
+                });
+                entry.addView(delBtn, size(dp(40), dp(40)));
+                library.addView(entry);
+            }
+        }
     }
 
     private void shapeOptions() {
@@ -381,7 +441,20 @@ public final class MyGboardSettingsActivity extends Activity {
         LinearLayout type = card();
         slider(type, "Label size", KEY_FONT_SCALE_PCT, cfg.fontScalePct, cfg.fontScalePct,
                 DEFAULT_FONT_SCALE_PCT, 75, 130, "%");
-        choice(type, "Typeface", KEY_FONT_FAMILY, cfg.fontFamily, -1, "Auto", "Sans", "Geo", "Mono", "Serif");
+        choice(type, "Typeface", KEY_FONT_FAMILY, cfg.fontFamily, -1, "Auto", "Sans", "Geo", "Mono", "Serif", "Custom");
+        boolean hasFont = StudioTypefaceLoader.hasCustomFont(this);
+        action(type, hasFont ? "Replace custom font (.ttf / .otf)" : "Import custom font (.ttf / .otf)", false, this::launchFontPicker);
+        if (hasFont) {
+            long kb = Math.max(1L, StudioTypefaceLoader.customFontSizeBytes(this) / 1024L);
+            type.addView(text("Custom font loaded (" + kb + " KB).", 12, secondary));
+            action(type, "Remove custom font", false, () -> {
+                StudioTypefaceLoader.removeCustomFont(this);
+                if (cfg.fontFamily == StylePreset.FONT_CUSTOM) {
+                    StudioPrefs.save(prefs.edit().putInt(KEY_FONT_FAMILY, OVERRIDE_AUTO));
+                }
+                refresh();
+            });
+        }
         tri(type, "Bold labels", KEY_BOLD_LABELS_MODE, cfg.boldLabelsMode);
         toggle(type, "Hide secondary labels", null, KEY_HIDE_SUB_LABELS, cfg.hideSubLabels);
     }
@@ -456,14 +529,20 @@ public final class MyGboardSettingsActivity extends Activity {
         choice(touch, "Spring strength", KEY_SPRING_STRENGTH, cfg.springStrength, 0, "Subtle", "Normal", "Bouncy");
         toggle(touch, "Fingertip spotlight", null, KEY_SPOTLIGHT, cfg.spotlightEnabled);
         toggle(touch, "Neighbor glow", null, KEY_NEIGHBOR_GLOW, cfg.neighborGlowEnabled);
-        toggle(touch, "O-Haptics", OplusHaptics.isSupported(this) ? "Use the phone’s linear motor." :
-                "No compatible motor detected.", KEY_OPLUS_HAPTICS, cfg.oplusHapticsEnabled);
+        choice(touch, "Key tap haptics", KEY_HAPTIC_MODE, cfg.hapticMode, HAPTIC_STOCK, "Stock", "Subtle", "Crisp", "O-Haptics");
+        if (cfg.hapticMode == HAPTIC_OPLUS && !OplusHaptics.isSupported(this)) {
+            touch.addView(text("O-Haptics motor not detected on this device; choose Subtle or Crisp instead.", 12, secondary));
+        }
         section("Keyboard details");
         LinearLayout details = card();
         choice(details, "Key popups", KEY_POPUP_MODE, cfg.popupMode, 0, "Themed", "Gboard");
         toggle(details, "Match navigation bar", null, KEY_SEAMLESS_NAV, cfg.seamlessNavBar);
         toggle(details, "Outline icons", null, KEY_OPPO_ICONS, cfg.oppoIconsEnabled);
         toggle(details, "Spacebar waveform", "Replace the language label.", KEY_SPACEBAR_WAVEFORM, cfg.spacebarWaveformEnabled);
+        if (!cfg.spacebarWaveformEnabled) {
+            String spacePreview = cfg.spacebarText.isEmpty() ? "Default language" : cfg.spacebarText;
+            action(details, "Spacebar text: " + spacePreview, false, this::promptSpacebarText);
+        }
         toggle(details, "Right-align toolbar", null, KEY_RIGHT_ALIGN_TOOLBAR, cfg.rightAlignToolbar);
     }
 
@@ -492,11 +571,115 @@ public final class MyGboardSettingsActivity extends Activity {
                 refresh();
             }
         });
+        section("Diagnostics");
+        LinearLayout diagCard = card();
+        String diagText = buildDiagnostics();
+        TextView diagView = text(diagText, 12, secondary);
+        diagView.setTypeface(Typeface.MONOSPACE);
+        diagView.setTextIsSelectable(true);
+        diagCard.addView(diagView);
+        action(diagCard, "Copy diagnostics", false, () -> {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard == null) return;
+            clipboard.setPrimaryClip(ClipData.newPlainText("My Gboard Diagnostics", diagText));
+            if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Diagnostics copied", Toast.LENGTH_SHORT).show();
+        });
         section("Current settings");
         TextView json = text(exportJson(this), 12, secondary);
         json.setTypeface(Typeface.MONOSPACE);
         json.setTextIsSelectable(true);
         card().addView(json);
+    }
+
+    private void launchFontPicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    "font/ttf", "font/otf", "application/x-font-ttf", "application/x-font-otf", "application/octet-stream"
+            });
+            startActivityForResult(intent, REQ_PICK_FONT);
+        } catch (Throwable ignored) {
+            Toast.makeText(this, "No file picker available", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void promptSaveTheme() {
+        boolean restoreKeyboard = imeOpen;
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setHint("e.g. OLED Night");
+        LinearLayout wrapper = column();
+        wrapper.setPadding(dp(20), dp(8), dp(20), 0);
+        wrapper.addView(field);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Save current theme")
+                .setView(wrapper)
+                .setPositiveButton("Save", (d, w) -> {
+                    String name = field.getText().toString().trim();
+                    if (StudioPresetLibrary.saveCurrent(this, name)) {
+                        render();
+                        Toast.makeText(this, "Saved " + name, Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "Enter a theme name", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .create();
+        if (restoreKeyboard) dialog.setOnDismissListener(d -> input.postDelayed(() -> showKeyboard(true), 120));
+        dialog.show();
+    }
+
+    private void promptSpacebarText() {
+        boolean restoreKeyboard = imeOpen;
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setHint("Leave empty for default language");
+        field.setText(cfg.spacebarText);
+        field.selectAll();
+        LinearLayout wrapper = column();
+        wrapper.setPadding(dp(20), dp(8), dp(20), 0);
+        wrapper.addView(field);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Spacebar text")
+                .setView(wrapper)
+                .setPositiveButton("Apply", (d, w) -> {
+                    String text = field.getText().toString().trim();
+                    if (text.length() > 24) text = text.substring(0, 24);
+                    StudioPrefs.save(prefs.edit().putString(KEY_SPACEBAR_TEXT, text));
+                    refresh();
+                })
+                .setNegativeButton("Cancel", null)
+                .create();
+        if (restoreKeyboard) dialog.setOnDismissListener(d -> input.postDelayed(() -> showKeyboard(true), 120));
+        dialog.show();
+    }
+
+    private String buildDiagnostics() {
+        String pkg = getPackageName();
+        String ver = "unknown";
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(pkg, 0);
+            if (info != null && info.versionName != null) ver = info.versionName;
+        } catch (Throwable ignored) {
+        }
+        boolean blurOk = StudioBlurController.isCrossWindowBlurSupported(this);
+        boolean agslOk = Build.VERSION.SDK_INT >= 33;
+        boolean oplusOk = OplusHaptics.isSupported(this);
+        boolean customFont = StudioTypefaceLoader.hasCustomFont(this);
+        int savedCount = StudioPresetLibrary.list(this).size();
+        boolean hooked = StudioKeyboardRuntime.isInputViewAttached();
+        return "Package: " + pkg
+                + "\nVersion: " + ver
+                + "\nAndroid API: " + Build.VERSION.SDK_INT
+                + "\nPreset (D/L): " + cfg.darkPresetId + " / " + cfg.lightPresetId
+                + "\nCross-window blur: " + (blurOk ? "Enabled" : "Fallback (solid)")
+                + "\nAGSL shaders: " + (agslOk ? "Available (API 33+)" : "Canvas fallback")
+                + "\nO-Haptics motor: " + (oplusOk ? "Detected" : "Standard haptics")
+                + "\nCustom font: " + (customFont ? (StudioTypefaceLoader.customFontSizeBytes(this) / 1024L) + " KB" : "None")
+                + "\nSaved themes: " + savedCount
+                + "\nKeyboard hook: " + (hooked ? "Attached" : "Standby");
     }
 
     private void editValue(boolean importing) {

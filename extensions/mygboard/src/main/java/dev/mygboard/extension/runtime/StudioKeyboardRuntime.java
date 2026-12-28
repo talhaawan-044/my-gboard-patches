@@ -133,6 +133,7 @@ public final class StudioKeyboardRuntime {
             boolean keyContour = cfg.effectiveKeyContour(context, palette.dark);
             float lineAlpha = keyContour ? palette.keyContourLineAlpha * 0.95f : 0f;
             float glowAlpha = keyContour ? palette.keyInnerGlowAlpha * 0.90f : 0f;
+            StudioTypefaceLoader.ensureLoaded(context);
             Typeface tf = cfg.oppoFontEnabled ? StudioTypefaceLoader.getTypeface(palette.fontFamily, palette.boldLabels) : null;
 
             boolean insideBaseArea = false;
@@ -370,6 +371,11 @@ public final class StudioKeyboardRuntime {
      * Immediately re-applies the latest StudioPrefs to the currently open keyboard
      * while the user edits presets, sliders, or toggles inside My Gboard Studio.
      */
+    public static boolean isInputViewAttached() {
+        View inputView = activeInputViewRef != null ? activeInputViewRef.get() : null;
+        return inputView != null && inputView.isAttachedToWindow();
+    }
+
     public static void requestLiveRefresh() {
         try {
             View inputView = activeInputViewRef != null ? activeInputViewRef.get() : null;
@@ -988,6 +994,7 @@ public final class StudioKeyboardRuntime {
             clearRedundantBackground(wrapper, state);
         }
 
+        StudioTypefaceLoader.ensureLoaded(root.getContext());
         Typeface keyTypeface = cfg.oppoFontEnabled ? StudioTypefaceLoader.getTypeface(palette.fontFamily, palette.boldLabels) : null;
         int iconColor = palette.primaryText;
         Map<View, Boolean> claimedPillHosts = new IdentityHashMap<>();
@@ -1918,6 +1925,16 @@ public final class StudioKeyboardRuntime {
             } else if (state.subLabelViews.containsKey(tv)) {
                 tv.setAlpha(state.subLabelViews.remove(tv));
             }
+            if (isSpaceBar && tag.contains(".label.for-space-key")) {
+                if (!cfg.spacebarWaveformEnabled && cfg.spacebarText != null && !cfg.spacebarText.isEmpty()) {
+                    state.originalSpacebarTexts.putIfAbsent(tv, tv.getText());
+                    if (!cfg.spacebarText.contentEquals(tv.getText())) {
+                        tv.setText(cfg.spacebarText);
+                    }
+                } else if (state.originalSpacebarTexts.containsKey(tv)) {
+                    tv.setText(state.originalSpacebarTexts.remove(tv));
+                }
+            }
 
             boolean typefaceChanged = false;
             if (keyTypeface != null) {
@@ -2726,6 +2743,13 @@ public final class StudioKeyboardRuntime {
             }
         }
         state.subLabelViews.clear();
+        for (Map.Entry<TextView, CharSequence> entry : state.originalSpacebarTexts.entrySet()) {
+            try {
+                entry.getKey().setText(entry.getValue());
+            } catch (Throwable ignored) {
+            }
+        }
+        state.originalSpacebarTexts.clear();
         state.originalTransformations.forEach(TextView::setTransformationMethod);
         state.originalTransformations.clear();
         state.originalScaleTypes.forEach(ImageView::setScaleType);
@@ -2813,6 +2837,7 @@ public final class StudioKeyboardRuntime {
         final Map<ImageView, ColorFilter> originalFilters = new IdentityHashMap<>();
         final Map<ViewGroup, Integer> originalClipping = new IdentityHashMap<>();
         final Map<TextView, Float> subLabelViews = new IdentityHashMap<>();
+        final Map<TextView, CharSequence> originalSpacebarTexts = new IdentityHashMap<>();
 
         View observedInputView;
         ViewGroup observedBar;

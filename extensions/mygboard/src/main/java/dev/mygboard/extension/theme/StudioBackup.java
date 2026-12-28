@@ -34,7 +34,10 @@ final class StudioBackup {
 
         void stage(SharedPreferences.Editor editor, Object value) {
             Object example = read.apply(Config.DEFAULTS);
-            if (example instanceof String && value instanceof String id) {
+            if (key.equals(KEY_SPACEBAR_TEXT) && value instanceof String label) {
+                String clean = label.trim();
+                editor.putString(key, clean.length() > 24 ? clean.substring(0, 24) : clean);
+            } else if (example instanceof String && value instanceof String id) {
                 editor.putString(key, preset(id));
             } else if (example instanceof Boolean && value instanceof Boolean flag) {
                 editor.putBoolean(key, flag);
@@ -74,7 +77,7 @@ final class StudioBackup {
             new Field("enterStyle", KEY_ENTER_STYLE, c -> c.enterStyle, OVERRIDE_AUTO, StylePreset.ENTER_MATCH),
             new Field("accent", KEY_ENTER_CUSTOM_COLOR, c -> c.enterCustomColor),
             new Field("enterMonetBoost", KEY_ENTER_MONET_BOOST, c -> c.enterMonetBoost, 70, 140),
-            new Field("fontFamily", KEY_FONT_FAMILY, c -> c.fontFamily, OVERRIDE_AUTO, StylePreset.FONT_SERIF),
+            new Field("fontFamily", KEY_FONT_FAMILY, c -> c.fontFamily, OVERRIDE_AUTO, StylePreset.FONT_CUSTOM),
             new Field("textureMode", KEY_TEXTURE_MODE, c -> c.textureMode, OVERRIDE_AUTO, StylePreset.TEXTURE_SCANLINES),
             new Field("bevel", KEY_BEVEL_MODE, c -> c.bevelMode, OVERRIDE_AUTO, 1),
             new Field("hardShadow", KEY_HARD_SHADOW_MODE, c -> c.hardShadowMode, OVERRIDE_AUTO, 1),
@@ -88,6 +91,8 @@ final class StudioBackup {
             new Field("popupMode", KEY_POPUP_MODE, c -> c.popupMode, POPUP_GLASS, POPUP_STOCK),
             new Field("seamlessNav", KEY_SEAMLESS_NAV, c -> c.seamlessNavBar),
             new Field("oplusHaptics", KEY_OPLUS_HAPTICS, c -> c.oplusHapticsEnabled),
+            new Field("hapticMode", KEY_HAPTIC_MODE, c -> c.hapticMode, HAPTIC_STOCK, HAPTIC_OPLUS),
+            new Field("spacebarText", KEY_SPACEBAR_TEXT, c -> c.spacebarText),
             new Field("respectPowerMode", KEY_RESPECT_POWER_MODE, c -> c.respectPowerMode),
             new Field("hideSubLabels", KEY_HIDE_SUB_LABELS, c -> c.hideSubLabels),
             new Field("oppoIconsEnabled", KEY_OPPO_ICONS, c -> c.oppoIconsEnabled),
@@ -151,7 +156,7 @@ final class StudioBackup {
             obj.put("enterStyle", index(style, "accent", "pill", "outline", "match"));
         }
         if (obj.has("font") && !obj.has("fontFamily")) {
-            obj.put("fontFamily", index(obj.optString("font"), "sans", "geo", "mono", "serif"));
+            obj.put("fontFamily", index(obj.optString("font"), "sans", "geo", "mono", "serif", "custom"));
         }
         if (obj.has("texture") && !obj.has("textureMode")) {
             obj.put("textureMode", index(obj.optString("texture"), "none", "dots", "scan"));
