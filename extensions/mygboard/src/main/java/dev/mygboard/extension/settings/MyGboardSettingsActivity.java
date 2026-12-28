@@ -383,7 +383,6 @@ public final class MyGboardSettingsActivity extends Activity {
                 DEFAULT_FONT_SCALE_PCT, 75, 130, "%");
         choice(type, "Typeface", KEY_FONT_FAMILY, cfg.fontFamily, -1, "Auto", "Sans", "Geo", "Mono", "Serif");
         tri(type, "Bold labels", KEY_BOLD_LABELS_MODE, cfg.boldLabelsMode);
-        tri(type, "Uppercase letters", KEY_UPPERCASE_MODE, cfg.uppercaseMode);
         toggle(type, "Hide secondary labels", null, KEY_HIDE_SUB_LABELS, cfg.hideSubLabels);
     }
 

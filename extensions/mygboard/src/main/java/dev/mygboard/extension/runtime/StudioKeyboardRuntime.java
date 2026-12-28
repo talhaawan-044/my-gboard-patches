@@ -68,22 +68,248 @@ public final class StudioKeyboardRuntime {
     private static final int KIND_EXPRESSION_TAB = 4096;
 
     private static final WeakHashMap<View, SessionState> SESSIONS = new WeakHashMap<>();
+    private static final WeakHashMap<View, ViewTreeObserver.OnGlobalLayoutListener> PANEL_HOOKS = new WeakHashMap<>();
     private static WeakReference<SessionState> activeSessionRef;
     private static WeakReference<View> activeInputViewRef;
 
     private StudioKeyboardRuntime() {
     }
 
-    // Panels in the input tree use the same discovery, styling and restoration as keyboard keys.
     public static void onAccessPointsPanelAttached(View panelView) {
-        SessionState state = activeSessionRef != null ? activeSessionRef.get() : null;
-        if (state == null || panelView == null) return;
-        state.structureDirty = true;
-        if (state.observedInputView != null) state.observedInputView.postInvalidateOnAnimation();
+        try {
+            if (panelView == null) return;
+            SessionState state = activeSessionRef != null ? activeSessionRef.get() : null;
+            if (state != null) {
+                state.structureDirty = true;
+                if (state.observedInputView != null) state.observedInputView.postInvalidateOnAnimation();
+            }
+            ensurePanelLayoutHook(panelView);
+            styleAccessPointsPanel(panelView);
+            panelView.post(() -> styleAccessPointsPanel(panelView));
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void onAccessPointsPanelVisibilityChanged(View panelView, int visibility) {
+        if (visibility != View.VISIBLE) return;
         onAccessPointsPanelAttached(panelView);
+    }
+
+    private static void ensurePanelLayoutHook(View panelView) {
+        if (PANEL_HOOKS.containsKey(panelView)) return;
+        try {
+            ViewTreeObserver vto = panelView.getViewTreeObserver();
+            if (vto == null || !vto.isAlive()) return;
+            ViewTreeObserver.OnGlobalLayoutListener listener = () -> {
+                try {
+                    if (panelView.isAttachedToWindow() && panelView.getVisibility() == View.VISIBLE) {
+                        styleAccessPointsPanel(panelView);
+                    }
+                } catch (Throwable ignored) {
+                }
+            };
+            vto.addOnGlobalLayoutListener(listener);
+            PANEL_HOOKS.put(panelView, listener);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Themes Gboard's toolbox overflow menu (AccessPointsPanelV2) in the active preset style.
+     * Clears dark intermediate wrapper backgrounds/tints up to .keyboard-base-area (or paints
+     * panelFill directly if hosted outside .keyboard-base-area), styles all pill keys and the
+     * edit button with full borders/effects, and always matches text & icon contrast.
+     */
+    private static void styleAccessPointsPanel(View panelView) {
+        try {
+            if (panelView == null || !panelView.isAttachedToWindow()) return;
+            Context context = panelView.getContext();
+            if (!StudioPrefs.isUserUnlocked(context)) return;
+            StudioPrefs.Config cfg = StudioPrefs.snapshot(context);
+            if (!cfg.enabled) return;
+
+            StudioPalette palette = StudioPalette.resolve(context, cfg);
+            float density = context.getResources().getDisplayMetrics().density;
+            boolean keyContour = cfg.effectiveKeyContour(context, palette.dark);
+            float lineAlpha = keyContour ? palette.keyContourLineAlpha * 0.95f : 0f;
+            float glowAlpha = keyContour ? palette.keyInnerGlowAlpha * 0.90f : 0f;
+            Typeface tf = cfg.oppoFontEnabled ? StudioTypefaceLoader.getTypeface(palette.fontFamily, palette.boldLabels) : null;
+
+            boolean insideBaseArea = false;
+            View cur = panelView;
+            for (int depth = 0; depth < 6 && cur.getParent() instanceof View parent; depth++) {
+                Object pTag = parent.getTag();
+                if (pTag instanceof String st && st.contains(".keyboard-base-area")) {
+                    insideBaseArea = true;
+                    break;
+                }
+                cur = parent;
+            }
+
+            if (insideBaseArea) {
+                panelView.setBackgroundTintList(null);
+                panelView.setBackground(new ColorDrawable(Color.TRANSPARENT));
+                cur = panelView;
+                for (int depth = 0; depth < 6 && cur.getParent() instanceof View parent; depth++) {
+                    Object pTag = parent.getTag();
+                    if (pTag instanceof String st && st.contains(".keyboard-base-area")) {
+                        break;
+                    }
+                    parent.setBackgroundTintList(null);
+                    Drawable pbg = parent.getBackground();
+                    if (pbg != null && !(pbg instanceof ColorDrawable cd && cd.getColor() == Color.TRANSPARENT)) {
+                        parent.setBackground(new ColorDrawable(Color.TRANSPARENT));
+                    }
+                    cur = parent;
+                }
+            } else {
+                panelView.setBackgroundTintList(null);
+                android.graphics.drawable.GradientDrawable sheetBg = new android.graphics.drawable.GradientDrawable();
+                sheetBg.setColor(palette.panelFill);
+                float r = cfg.resolvedPanelCornerDp(palette.dark) * density;
+                sheetBg.setCornerRadii(new float[]{r, r, r, r, 0f, 0f, 0f, 0f});
+                panelView.setBackground(sheetBg);
+            }
+
+            if (panelView instanceof ViewGroup vg) {
+                stylePanelTreeRecursive(vg, palette, cfg, tf, density, lineAlpha, glowAlpha);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void stylePanelTreeRecursive(
+            ViewGroup group,
+            StudioPalette palette,
+            StudioPrefs.Config cfg,
+            Typeface tf,
+            float density,
+            float lineAlpha,
+            float glowAlpha) {
+        for (int i = 0, c = group.getChildCount(); i < c; i++) {
+            View child = group.getChildAt(i);
+            if (child.getVisibility() != View.VISIBLE) continue;
+            String cls = child.getClass().getName();
+            boolean isSoftKey = cls.endsWith(".SoftKeyView")
+                    || cls.endsWith(".AccessPointsBarItemSoftKeyView");
+            boolean isActionPill = !isSoftKey
+                    && child.isClickable()
+                    && child.getBackground() != null
+                    && !(child.getBackground() instanceof CouiGlassKeyDrawable)
+                    && child.getWidth() >= Math.round(36f * density)
+                    && child.getHeight() >= Math.round(28f * density)
+                    && child.getHeight() <= Math.round(76f * density);
+
+            if (isSoftKey || isActionPill) {
+                if (child.getWidth() > 0 && child.getHeight() > 0) {
+                    clearPanelPillChildrenBg(child);
+                    child.setBackgroundTintList(null);
+                    Drawable cur = child.getBackground();
+                    CouiGlassKeyDrawable glass;
+                    if (cur instanceof CouiGlassKeyDrawable existing) {
+                        glass = existing;
+                    } else {
+                        Rect inset = new Rect();
+                        int pad = Math.round(3f * density);
+                        inset.set(pad, pad, pad, pad);
+                        Rect origPad = new Rect();
+                        boolean hasPad = cur != null && cur.getPadding(origPad);
+                        glass = new CouiGlassKeyDrawable(
+                                cur, CouiGlassKeyDrawable.ROLE_CHIP, density, inset, origPad, hasPad);
+                        child.setBackground(glass);
+                    }
+                    glass.setStudioEffects(
+                            palette.borderColor,
+                            palette.borderWidthDp * density,
+                            palette.bevelLip,
+                            palette.hardShadow);
+                    glass.updateStyle(
+                            palette.chipFill,
+                            palette.modifierActivatedFill,
+                            999f,
+                            lineAlpha,
+                            glowAlpha,
+                            palette.dark,
+                            palette.keyShadowColor,
+                            false,
+                            palette.configVersion);
+                    stylePanelTextAndIcons(child, palette, cfg, tf, density);
+                }
+                continue;
+            }
+
+            child.setBackgroundTintList(null);
+            if (child.getBackground() != null
+                    && !(child.getBackground() instanceof CouiGlassKeyDrawable)
+                    && !(child.getBackground() instanceof ColorDrawable cd && cd.getColor() == Color.TRANSPARENT)) {
+                if (child.getWidth() > Math.round(16f * density) || child.getHeight() > Math.round(16f * density)) {
+                    child.setBackground(new ColorDrawable(Color.TRANSPARENT));
+                } else {
+                    child.setBackgroundTintList(ColorStateList.valueOf(palette.primaryText));
+                }
+            }
+            if (child instanceof TextView || child instanceof ImageView) {
+                stylePanelTextAndIcons(child, palette, cfg, tf, density);
+            } else if (child instanceof ViewGroup sub) {
+                stylePanelTreeRecursive(sub, palette, cfg, tf, density, lineAlpha, glowAlpha);
+            }
+        }
+    }
+
+    private static void clearPanelPillChildrenBg(View root) {
+        if (!(root instanceof ViewGroup vg)) return;
+        for (int i = 0, c = vg.getChildCount(); i < c; i++) {
+            View ch = vg.getChildAt(i);
+            ch.setBackgroundTintList(null);
+            if (ch.getBackground() != null) {
+                ch.setBackground(new ColorDrawable(Color.TRANSPARENT));
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && ch.getForeground() != null) {
+                ch.setForeground(null);
+            }
+            if (ch instanceof ViewGroup sub) {
+                clearPanelPillChildrenBg(sub);
+            }
+        }
+    }
+
+    private static void stylePanelTextAndIcons(
+            View view,
+            StudioPalette palette,
+            StudioPrefs.Config cfg,
+            Typeface tf,
+            float density) {
+        if (view instanceof TextView tv) {
+            if (tf != null && tv.getTypeface() != tf) {
+                tv.setTypeface(tf);
+            }
+            tv.setTextColor(palette.primaryText);
+        } else if (view instanceof ImageView img) {
+            Object rawTag = img.getTag();
+            String tag = rawTag instanceof String s ? s : "";
+            if (isProtectedMediaOrEmojiImage(img, tag, false, density)) {
+                img.clearColorFilter();
+                img.setImageTintList(null);
+                return;
+            }
+            if (cfg.writingToolsGradientEnabled && isWritingToolsIcon(img)) {
+                Drawable cur = img.getDrawable();
+                if (!(cur instanceof CouiVectorIcons.CouiIconDrawable existing
+                        && existing.getIconType() == CouiVectorIcons.ICON_WRITING_TOOLS_GRADIENT)) {
+                    img.clearColorFilter();
+                    img.setImageTintList(null);
+                    img.setImageDrawable(CouiVectorIcons.create(
+                            CouiVectorIcons.ICON_WRITING_TOOLS_GRADIENT, density, palette.primaryText, 23f));
+                }
+                return;
+            }
+            img.setImageTintList(ColorStateList.valueOf(palette.primaryText));
+            img.setColorFilter(palette.primaryText, PorterDuff.Mode.SRC_IN);
+        } else if (view instanceof ViewGroup vg) {
+            for (int i = 0, c = vg.getChildCount(); i < c; i++) {
+                stylePanelTextAndIcons(vg.getChildAt(i), palette, cfg, tf, density);
+            }
+        }
     }
 
     public static void onInputViewAttached(View inputView) {
@@ -799,6 +1025,8 @@ public final class StudioKeyboardRuntime {
                         styleHeaderDescendants(v, cfg.oppoIconsEnabled,
                                 cfg.writingToolsGradientEnabled, lettersUppercase,
                                 keyTypeface, iconColor, palette.secondaryText, density, state);
+                    } else if (t.tag.equals(".access-points-panel")) {
+                        styleAccessPointsPanel(v);
                     }
                     break;
 
@@ -1238,6 +1466,7 @@ public final class StudioKeyboardRuntime {
     }
 
     private static void makeInnerSurfaceTransparent(View v, SessionState state) {
+        v.setBackgroundTintList(null);
         Drawable bg = v.getBackground();
         if (bg == null) return;
         if (bg instanceof ColorDrawable cd && cd.getColor() == Color.TRANSPARENT) return;
@@ -1698,13 +1927,9 @@ public final class StudioKeyboardRuntime {
             if (!isSubLabel) {
                 applyKeyFontScale(tv, cfg.fontScalePct, state);
             }
-            boolean uppercase = !isSubLabel && !isSuggestionChip && !isClipboard && !isSpaceBar
-                    && tv.getText().length() == 1 && Character.isLetter(tv.getText().charAt(0))
-                    && cfg.resolvedUppercaseKeys(StudioPalette.resolveDarkMode(tv.getContext(), cfg));
-            if (uppercase && !state.originalTransformations.containsKey(tv)) {
-                state.originalTransformations.put(tv, tv.getTransformationMethod());
-                tv.setAllCaps(true);
-            } else if (!uppercase && state.originalTransformations.containsKey(tv)) {
+            // Never attach AllCapsTransformationMethod to Gboard's custom single-letter key
+            // TextViews — on Gboard 18.8.3 it wipes out letter glyphs completely.
+            if (state.originalTransformations.containsKey(tv)) {
                 tv.setTransformationMethod(state.originalTransformations.remove(tv));
             }
             if (isSuggestionChip) {
@@ -1743,9 +1968,12 @@ public final class StudioKeyboardRuntime {
             // Never tint or replace clipboard screenshots/thumbnails or emoji/sticker/GIF images.
             // Also restore prior tint if a RecyclerView recycled an icon ImageView into a media preview.
             if (isProtectedMediaOrEmojiImage(img, tag, isClipboard, density)) {
+                img.clearColorFilter();
                 if (state.originalImageTints.containsKey(img)) {
                     img.setColorFilter(state.originalFilters.remove(img));
                     img.setImageTintList(state.originalImageTints.remove(img));
+                } else {
+                    img.setImageTintList(null);
                 }
                 return;
             }
@@ -1775,6 +2003,7 @@ public final class StudioKeyboardRuntime {
             String tag,
             boolean inClipboardItem,
             float density) {
+        if (img == null) return false;
         String lowerTag = tag != null ? tag.toLowerCase(Locale.US) : "";
         String clsName = img.getClass().getName().toLowerCase(Locale.US);
         if (lowerTag.contains("emoji")
@@ -1786,22 +2015,94 @@ public final class StudioKeyboardRuntime {
                 || lowerTag.contains("photo")
                 || lowerTag.contains("media")
                 || lowerTag.contains("avatar")
+                || lowerTag.contains("image_item")
+                || lowerTag.contains("clipboard_image")
+                || lowerTag.contains("clip_item_image")
                 || clsName.contains("emoji")
                 || clsName.contains("sticker")
                 || clsName.contains("gif")
-                || clsName.contains("animatedimage")) {
+                || clsName.contains("animatedimage")
+                || clsName.contains("roundedimage")) {
             return true;
         }
-        if (inClipboardItem) {
-            if (img.getDrawable() instanceof android.graphics.drawable.BitmapDrawable) {
+
+        if (img.getScaleType() == ImageView.ScaleType.CENTER_CROP) {
+            return true;
+        }
+
+        boolean inClipboardAncestor = inClipboardItem;
+        android.view.ViewParent p = img.getParent();
+        for (int depth = 0; depth < 6 && p instanceof View pv; depth++) {
+            String pcls = pv.getClass().getName().toLowerCase(Locale.US);
+            Object ptagRaw = pv.getTag();
+            String ptag = ptagRaw instanceof String st ? st.toLowerCase(Locale.US) : "";
+            if (pcls.contains("clipboard") || ptag.contains("clipboard")) {
+                inClipboardAncestor = true;
+            }
+            if (pcls.contains("emoji") || pcls.contains("sticker") || pcls.contains("gif")
+                    || ptag.contains("emoji") || ptag.contains("sticker") || ptag.contains("gif")
+                    || ptag.contains("screenshot") || ptag.contains("thumbnail") || ptag.contains("media")) {
                 return true;
             }
-            int maxIconPx = Math.round(32f * density);
+            p = pv.getParent();
+        }
+
+        if (isBitmapOrLargeMediaDrawable(img.getDrawable(), inClipboardAncestor, density, 0)) {
+            return true;
+        }
+
+        if (inClipboardAncestor) {
+            int maxIconPx = Math.round(36f * density);
             if (img.getWidth() > maxIconPx || img.getHeight() > maxIconPx) {
                 return true;
             }
+            ViewGroup.LayoutParams lp = img.getLayoutParams();
+            if (lp != null) {
+                if (lp.width == ViewGroup.LayoutParams.MATCH_PARENT
+                        || lp.height == ViewGroup.LayoutParams.MATCH_PARENT
+                        || lp.width > maxIconPx
+                        || lp.height > maxIconPx) {
+                    return true;
+                }
+            }
         }
         return false;
+    }
+
+    private static boolean isBitmapOrLargeMediaDrawable(
+            Drawable d,
+            boolean inClipboard,
+            float density,
+            int depth) {
+        if (d == null || depth > 4) return false;
+        if (d instanceof CouiVectorIcons.CouiIconDrawable) return false;
+
+        String dCls = d.getClass().getName().toLowerCase(Locale.US);
+        if (d instanceof android.graphics.drawable.BitmapDrawable
+                || dCls.contains("bitmap")
+                || dCls.contains("roundedbitmap")
+                || dCls.contains("gif")
+                || dCls.contains("movie")
+                || dCls.contains("animatedimage")
+                || dCls.contains("picture")) {
+            if (inClipboard) return true;
+            int maxPx = Math.round(44f * density);
+            if (d.getIntrinsicWidth() > maxPx || d.getIntrinsicHeight() > maxPx) {
+                return true;
+            }
+        }
+        if (d instanceof DrawableWrapper dw) {
+            return isBitmapOrLargeMediaDrawable(dw.getDrawable(), inClipboard, density, depth + 1);
+        }
+        if (d instanceof android.graphics.drawable.LayerDrawable ld) {
+            for (int i = 0, n = ld.getNumberOfLayers(); i < n; i++) {
+                if (isBitmapOrLargeMediaDrawable(ld.getDrawable(i), inClipboard, density, depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        int largePx = Math.round(64f * density);
+        return d.getIntrinsicWidth() > largePx || d.getIntrinsicHeight() > largePx;
     }
 
     private static void applyKeyTypeface(TextView tv, Typeface tf, SessionState state) {
@@ -2161,9 +2462,12 @@ public final class StudioKeyboardRuntime {
             tv.setTextColor(primaryColor);
         } else if (view instanceof ImageView img) {
             if (isProtectedMediaOrEmojiImage(img, tag, false, density)) {
+                img.clearColorFilter();
                 if (state.originalImageTints.containsKey(img)) {
                     img.setColorFilter(state.originalFilters.remove(img));
                     img.setImageTintList(state.originalImageTints.remove(img));
+                } else {
+                    img.setImageTintList(null);
                 }
                 return;
             }
